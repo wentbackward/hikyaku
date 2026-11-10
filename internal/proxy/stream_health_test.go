@@ -384,6 +384,7 @@ func TestStreamHealth_ClientDisconnectAndIdleTimeoutDoNotCount(t *testing.T) {
 	for _, lane := range streamedLanes() {
 		for _, nc := range neutralCases {
 			t.Run(lane.name+"/"+nc.name, func(t *testing.T) {
+				t.Parallel() // the idle timeout waits on the clock
 				plans := make(chan streamPlan, 1)
 				p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), false, nc.timeoutSec)
 				p.stream(t, lane, plans, endReset, clientReadToEnd)
@@ -406,6 +407,7 @@ func TestStreamHealth_ClientDisconnectAndIdleTimeoutKeepPin(t *testing.T) {
 	for _, lane := range streamedLanes() {
 		for _, nc := range neutralCases {
 			t.Run(lane.name+"/"+nc.name, func(t *testing.T) {
+				t.Parallel() // the idle timeout waits on the clock
 				plans := make(chan streamPlan, 1)
 				p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), true, nc.timeoutSec)
 				p.stream(t, lane, plans, nc.end, nc.act)
@@ -529,6 +531,7 @@ func TestStreamHealth_ClientCancelBeforeHeaderKeepsPin(t *testing.T) {
 func TestStreamHealth_BufferedIdleTimeoutDoesNotCount(t *testing.T) {
 	for _, lane := range bufferedLanes() {
 		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel() // the idle timeout waits on the clock
 			plans := make(chan streamPlan, 1)
 			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), false, 1)
 			p.strike(t, lane, plans)
@@ -551,6 +554,7 @@ func TestStreamHealth_BufferedIdleTimeoutDoesNotCount(t *testing.T) {
 func TestStreamHealth_BufferedIdleTimeoutKeepsPin(t *testing.T) {
 	for _, lane := range bufferedLanes() {
 		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel() // the idle timeout waits on the clock
 			plans := make(chan streamPlan, 1)
 			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), true, 1)
 			if got := p.buffered(t, lane, plans, endHold); got != http.StatusBadGateway {
