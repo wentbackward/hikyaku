@@ -511,7 +511,7 @@ groups:
 ### Strategies
 
 - **`sticky_least_loaded`** (default) — pins a session to a backend by affinity key, falling back to least-loaded when the pinned target is overloaded or unavailable. Maximizes KV-cache hit rate for multi-turn conversations.
-- **`least_loaded`** — always picks the backend with the fewest in-flight requests. No stickiness.
+- **`least_loaded`** — always picks the backend with the lowest composite load score: its effective in-flight load, KV-cache pressure and flow-quality penalties, divided by its weight (see *Quality & capacity* under [Health signals](#health-signals)). No stickiness.
 - **`round_robin`** — cycles through backends in order. Simple, uniform distribution.
 - **`single`** — always uses the first backend in the group. Equivalent to a single-backend route.
 
