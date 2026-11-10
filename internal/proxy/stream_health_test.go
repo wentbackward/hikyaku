@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -42,8 +43,12 @@ func streamedLanes() []encodingLane {
 }
 
 // firstEvent is the lane payload's first complete event: one SSE event (up to
-// its blank line) or one NDJSON line.
+// its blank line) or one NDJSON line. For a non-streamed lane it is the first
+// half of the JSON body.
 func firstEvent(lane encodingLane) string {
+	if !lane.streaming {
+		return lane.payload[:len(lane.payload)/2]
+	}
 	sep := "\n\n"
 	if lane.backendType == "ollama" {
 		sep = "\n"
@@ -52,26 +57,34 @@ func firstEvent(lane encodingLane) string {
 	return lane.payload[:i+len(sep)]
 }
 
-// upstreamEnd is how the fake upstream ends a stream after its first event.
+// upstreamEnd is how the fake upstream ends a response after its first event.
 type upstreamEnd int
 
 const (
-	endClean    upstreamEnd = iota // the rest of the payload and the final chunk
-	endReset                       // a TCP reset (RST) mid-body, once released
-	endTruncate                    // the connection closed mid-body, once released
-	endOverLine                    // a line over the 1 MiB line cap
-	endHold                        // nothing more until the proxy goes away
+	endClean        upstreamEnd = iota // the rest of the payload and the final chunk
+	endReset                           // a TCP reset (RST) mid-body, once released
+	endTruncate                        // the connection closed mid-body, once released
+	endOverLine                        // a line over the 1 MiB line cap
+	endHold                            // nothing more until the proxy goes away
+	endBeforeHeader                    // no response at all: hold until the proxy goes away
 )
 
-// streamPlan is one request's script: how the upstream ends the stream, and
-// release, closed by the client once it has read the first event.
+// streamPlan is one request's script: how the upstream ends the response;
+// release, closed by the client once it has read the first event; arrived,
+// closed by the upstream once it has read the request.
 type streamPlan struct {
 	end     upstreamEnd
 	release chan struct{}
+	arrived chan struct{}
+}
+
+func newStreamPlan(end upstreamEnd) streamPlan {
+	return streamPlan{end: end, release: make(chan struct{}), arrived: make(chan struct{})}
 }
 
 // streamHealthUpstream serves one plan per request on a hijacked connection,
-// with a chunked 200 response of the lane's content type.
+// with a chunked 200 response of the lane's content type (none for
+// endBeforeHeader).
 func streamHealthUpstream(t *testing.T, lane encodingLane, plans <-chan streamPlan) string {
 	t.Helper()
 	first := firstEvent(lane)
@@ -85,6 +98,11 @@ func streamHealthUpstream(t *testing.T, lane encodingLane, plans <-chan streamPl
 			return
 		}
 		defer conn.Close()
+		close(plan.arrived)
+		if plan.end == endBeforeHeader {
+			_, _ = io.Copy(io.Discard, conn) // until the proxy goes away
+			return
+		}
 		chunk := func(s string) { _, _ = fmt.Fprintf(bw, "%x\r\n%s\r\n", len(s), s) }
 		_, _ = fmt.Fprintf(bw, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", lane.contentType)
 		chunk(first)
@@ -119,6 +137,7 @@ func streamHealthUpstream(t *testing.T, lane encodingLane, plans <-chan streamPl
 type streamHealthProxy struct {
 	ps   *httptest.Server
 	srv  *Server
+	mux  *http.ServeMux // the proxy's routes, for a request served directly
 	done chan struct{}
 }
 
@@ -165,7 +184,7 @@ routes:
 	})
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
-	p := &streamHealthProxy{srv: srv, done: make(chan struct{}, 16)}
+	p := &streamHealthProxy{srv: srv, mux: mux, done: make(chan struct{}, 16)}
 	p.ps = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { p.done <- struct{}{} }() // also on the abort panic of a failed stream
 		mux.ServeHTTP(w, r)
@@ -190,7 +209,7 @@ const (
 // handler has returned.
 func (p *streamHealthProxy) stream(t *testing.T, lane encodingLane, plans chan<- streamPlan, end upstreamEnd, act clientAction) {
 	t.Helper()
-	plan := streamPlan{end: end, release: make(chan struct{})}
+	plan := newStreamPlan(end)
 	plans <- plan
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -219,11 +238,80 @@ func (p *streamHealthProxy) stream(t *testing.T, lane encodingLane, plans chan<-
 		close(plan.release)
 		_, _ = io.ReadAll(resp.Body)
 	}
+	p.wait(t)
+}
+
+// wait returns once the proxy's handler for the current request has returned.
+func (p *streamHealthProxy) wait(t *testing.T) {
+	t.Helper()
 	select {
 	case <-p.done:
 	case <-time.After(15 * time.Second):
 		t.Fatal("the proxy's handler did not return")
 	}
+}
+
+// buffered sends one request on a non-streamed lane whose upstream follows
+// end, released at once, and returns the status the client got once the
+// proxy's handler has returned.
+func (p *streamHealthProxy) buffered(t *testing.T, lane encodingLane, plans chan<- streamPlan, end upstreamEnd) int {
+	t.Helper()
+	plan := newStreamPlan(end)
+	close(plan.release)
+	plans <- plan
+	req, _ := http.NewRequest(http.MethodPost, p.ps.URL+lane.path, bytes.NewReader(encodingRequestBody(lane)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := rawClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	p.wait(t)
+	return resp.StatusCode
+}
+
+// strike makes one request the backend fails: a reset mid-body, on a
+// streamed lane after the first event, on a non-streamed lane a 502.
+func (p *streamHealthProxy) strike(t *testing.T, lane encodingLane, plans chan<- streamPlan) {
+	t.Helper()
+	if lane.streaming {
+		p.stream(t, lane, plans, endReset, clientReadToEnd)
+		return
+	}
+	if got := p.buffered(t, lane, plans, endReset); got != http.StatusBadGateway {
+		t.Fatalf("reset non-streamed response: status %d, want 502", got)
+	}
+}
+
+// cancelBeforeHeader sends one request and cancels it once the upstream has
+// read it, before any response header, then waits for the proxy's handler.
+func (p *streamHealthProxy) cancelBeforeHeader(t *testing.T, lane encodingLane, plans chan<- streamPlan) {
+	t.Helper()
+	plan := newStreamPlan(endBeforeHeader)
+	plans <- plan
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.ps.URL+lane.path, bytes.NewReader(encodingRequestBody(lane)))
+	req.Header.Set("Content-Type", "application/json")
+	errc := make(chan error, 1)
+	go func() {
+		resp, err := rawClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		errc <- err
+	}()
+	select {
+	case <-plan.arrived:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the request did not reach the upstream")
+	}
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("client error %v, want context.Canceled", err)
+	}
+	p.wait(t)
 }
 
 // failureEnds are the upstream ends that are the backend's failure.
@@ -381,6 +469,94 @@ func TestClassifyStreamEnd(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := classifyStreamEnd(c.end, c.readErr); got != c.want {
 				t.Errorf("classifyStreamEnd(%s, %v) = %d, want %d", c.end, c.readErr, got, c.want)
+			}
+		})
+	}
+}
+
+// bufferedLanes are the lanes whose responses are read whole before they are
+// sent on.
+func bufferedLanes() []encodingLane {
+	var lanes []encodingLane
+	for _, lane := range encodingLanes {
+		if !lane.streaming {
+			lanes = append(lanes, lane)
+		}
+	}
+	return lanes
+}
+
+// A client that cancels before the response header reaches the 502 path (the
+// ErrorHandler), on every lane; it is not the backend's failure: after two
+// failures it leaves the backend healthy, and a third failure then marks it
+// unhealthy (it was not a success either).
+func TestStreamHealth_ClientCancelBeforeHeaderDoesNotCount(t *testing.T) {
+	for _, lane := range encodingLanes {
+		t.Run(lane.name, func(t *testing.T) {
+			plans := make(chan streamPlan, 1)
+			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), false, 30)
+			p.strike(t, lane, plans)
+			p.strike(t, lane, plans)
+			p.cancelBeforeHeader(t, lane, plans)
+			if !p.srv.Balancer().IsBackendHealthy("be") {
+				t.Fatal("a client cancel before the header counted as a backend failure")
+			}
+			p.strike(t, lane, plans)
+			if p.srv.Balancer().IsBackendHealthy("be") {
+				t.Error("a client cancel before the header counted as a success: it reset the failure count")
+			}
+		})
+	}
+}
+
+// A client cancel before the header keeps the affinity pin.
+func TestStreamHealth_ClientCancelBeforeHeaderKeepsPin(t *testing.T) {
+	for _, lane := range encodingLanes {
+		t.Run(lane.name, func(t *testing.T) {
+			plans := make(chan streamPlan, 1)
+			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), true, 30)
+			p.cancelBeforeHeader(t, lane, plans)
+			if n := p.srv.Balancer().AffinityCacheSize(); n != 1 {
+				t.Errorf("%d affinity pins after a client cancel before the header, want 1 (the pin stays)", n)
+			}
+		})
+	}
+}
+
+// The backend's idle timeout while a non-streamed body is read is a 502 that
+// counts neither for nor against the backend, as the same timeout mid-stream.
+func TestStreamHealth_BufferedIdleTimeoutDoesNotCount(t *testing.T) {
+	for _, lane := range bufferedLanes() {
+		t.Run(lane.name, func(t *testing.T) {
+			plans := make(chan streamPlan, 1)
+			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), false, 1)
+			p.strike(t, lane, plans)
+			p.strike(t, lane, plans)
+			if got := p.buffered(t, lane, plans, endHold); got != http.StatusBadGateway {
+				t.Fatalf("idle timeout: status %d, want 502", got)
+			}
+			if !p.srv.Balancer().IsBackendHealthy("be") {
+				t.Fatal("an idle timeout counted as a backend failure")
+			}
+			p.strike(t, lane, plans)
+			if p.srv.Balancer().IsBackendHealthy("be") {
+				t.Error("an idle timeout counted as a success: it reset the failure count")
+			}
+		})
+	}
+}
+
+// The idle timeout of a non-streamed body keeps the affinity pin.
+func TestStreamHealth_BufferedIdleTimeoutKeepsPin(t *testing.T) {
+	for _, lane := range bufferedLanes() {
+		t.Run(lane.name, func(t *testing.T) {
+			plans := make(chan streamPlan, 1)
+			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), true, 1)
+			if got := p.buffered(t, lane, plans, endHold); got != http.StatusBadGateway {
+				t.Fatalf("idle timeout: status %d, want 502", got)
+			}
+			if n := p.srv.Balancer().AffinityCacheSize(); n != 1 {
+				t.Errorf("%d affinity pins after an idle timeout, want 1 (the pin stays)", n)
 			}
 		})
 	}
