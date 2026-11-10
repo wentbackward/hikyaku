@@ -1884,8 +1884,10 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 							}
 						}
 					}
-					rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs stream=true",
-						rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed)
+					// end= is the stream's end reason (a fixed set of words):
+					// a 200 stream that counted against the backend says so.
+					rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs stream=true end=%s",
+						rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, endReason)
 					if ssep != nil && ssep.captureContent {
 						rlog.Content("[resp %s] | %s", rid, ssep.ResponseText())
 					}

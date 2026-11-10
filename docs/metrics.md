@@ -135,7 +135,7 @@ No metric carries response text.
 
 - **`backend`** — the backend ID from config (e.g. `my-vllm`, `anthropic`)
 - **`model`** — the real model name sent upstream (e.g. `Qwen/Qwen3.5-9B`)
-- **`status`** — HTTP status code or `error` for upstream failures
+- **`status`** — HTTP status code or `error` for upstream failures (the 502 path: no response was sent, or a non-streamed body could not be read). A streamed response keeps the `200` it started with however it ended: a stream that failed mid-way, was cut off at a cap or lost its client is counted in `llm_requests_total` and `llm_request_duration_seconds` under `status="200"`. Its end reason is the `UsageEvent`'s `EndReason` and the `end=` field of its level-1 request log line; whether it counted against the backend is in [Health signals](configuration.md#health-signals).
 - **`route`** — the route's `virtual_model` (never an alias); `(unrouted)`
   for passthrough requests
 - **`channel`** — `reasoning` or `content`

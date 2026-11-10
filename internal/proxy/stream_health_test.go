@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
 // streamedLanes are the lanes whose 200 responses are streamed to the client.
@@ -735,5 +736,36 @@ func TestStreamEndReason_ClientGoneRaces(t *testing.T) {
 				t.Errorf("classifyStreamEnd(%s) = %d, want %d", end, got, c.want)
 			}
 		})
+	}
+}
+
+// The level-1 line of a streamed 200 names its end reason, so a stream that
+// counted against the backend is not logged as a plain status=200.
+func TestStreamHealth_RequestLogNamesEndReason(t *testing.T) {
+	// Registered first, so it runs after t.Setenv restores LOG_LEVEL.
+	t.Cleanup(logger.Reload)
+	t.Setenv("LOG_LEVEL", "1")
+	logger.Reload()
+	lane := streamedLanes()[0]
+	for _, c := range []struct {
+		end    upstreamEnd
+		act    clientAction
+		reason EndReason
+	}{
+		{endClean, clientReadToEnd, EndComplete},
+		{endReset, clientReadToEnd, EndUpstreamError},
+		{endOverLine, clientReadToEnd, EndResponseTooLarge},
+		{endHold, clientDisconnect, EndClientDisconnect},
+	} {
+		logs := captureLog(t)
+		plans := make(chan streamPlan, 1)
+		p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), false, 30)
+		p.stream(t, lane, plans, c.end, c.act)
+		if line := "status=200 dur="; !strings.Contains(logs.String(), line) {
+			t.Fatalf("no request line in the log:\n%s", logs.String())
+		}
+		if line := "stream=true end=" + string(c.reason); !strings.Contains(logs.String(), line) {
+			t.Errorf("no %q in the request log:\n%s", line, logs.String())
+		}
 	}
 }

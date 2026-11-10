@@ -52,7 +52,7 @@ Levels 0, 1 and 2 never contain request or response **content** or other caller-
 - **Model names from config:** a model name appears only when it is a configured route or alias, together with the real model it resolves to. Any other name, and the real model a `passthrough_unrouted` request copies from it, appears as `<unknown model len=N>`.
 - **Routing from config:** backend id, backend base URL and upstream URL (scheme, host and path only; never a query string, fragment or user info), auth type, stream-loop route label, and the upstream response id on a stream-loop trip line (up to 64 token characters, otherwise its length). The startup probe lists the model ids a backend reports the same way (up to 128 token characters each, otherwise the length).
 - **Load balancing (inspect builds only, level 0):** `[lb]` lines name an affinity key, a caller header value or a fingerprint of the first user message, only as the first 8 hex digits of its HMAC-SHA256 under a per-process random key (`affinity=1a2b3c4d`), so a low-entropy key cannot be recovered by hashing guesses. The hardened build compiles these lines out.
-- **Status and sizes:** HTTP status, `upstream error status=N body_bytes=N`, byte counts.
+- **Status and sizes:** HTTP status, `upstream error status=N body_bytes=N`, byte counts, and on a streamed request's line its end reason, `end=` one of the fixed [`EndReason`](metrics.md#per-request-usage-events) words (`complete`, `client_disconnect`, `upstream_error`, `stream_loop_abort`, `response_too_large`).
 - **Parameters:** merged sampling parameters, numbers and booleans as they are, every string as `<string len=N>`.
 - **Message roles:** a standard role (`system`, `developer`, `user`, `assistant`, `tool`, `function`); any other value is `<non-standard>`.
 - **Headers (level 2):** values only for `Content-Type`, `Content-Length`, `Accept`, `Accept-Encoding`, `anthropic-version`, `anthropic-beta` and `OpenAI-Beta` (up to 128 printable ASCII characters), and the first product token of `User-Agent` (up to 32 token characters, the rest as its length). Every other header, credentials included, is `Name: <len=N>`.
@@ -106,7 +106,7 @@ This ties request headers, body, transformation summary, and response together f
 [hdr] [abc12def]   User-Agent: OpenAI/Python <len=7>
 [hdr] [abc12def]   X-Title: <len=11>
 [hdr] [abc12def] → backend=local target=http://gpu-server:8000 model=my-fast→Qwen/Qwen3.5-9B auth=bearer params=map[stop:[<string len=6>] temperature:0.7]
-[req] [abc12def] POST /v1/chat/completions model=my-fast→Qwen/Qwen3.5-9B backend=local url=http://gpu-server:8000/v1/chat/completions status=200 dur=1.234s stream=true
+[req] [abc12def] POST /v1/chat/completions model=my-fast→Qwen/Qwen3.5-9B backend=local url=http://gpu-server:8000/v1/chat/completions status=200 dur=1.234s stream=true end=complete
 ```
 
 ### Example log output at L4
