@@ -633,3 +633,107 @@ func TestClassifyErrorResponse(t *testing.T) {
 		})
 	}
 }
+
+// brokenClient is a ResponseWriter whose every body write fails, as a client
+// connection that broke: the request context is never canceled.
+type brokenClient struct {
+	header http.Header
+	wrote  chan struct{} // closed on the first failed write
+	once   bool
+}
+
+func (b *brokenClient) Header() http.Header { return b.header }
+func (b *brokenClient) WriteHeader(int)     {}
+func (b *brokenClient) Flush()              {}
+func (b *brokenClient) Write([]byte) (int, error) {
+	if !b.once {
+		b.once = true
+		close(b.wrote)
+	}
+	return 0, errors.New("broken client connection")
+}
+
+// streamToBrokenClient serves one streamed request directly on the proxy's
+// routes, with a request context that is never canceled, to a client whose
+// writes fail. The upstream holds after its first event, so the stream ends
+// on the failed write with no upstream error.
+func (p *streamHealthProxy) streamToBrokenClient(t *testing.T, lane encodingLane, plans chan<- streamPlan) {
+	t.Helper()
+	plans <- newStreamPlan(endHold)
+	req := httptest.NewRequest(http.MethodPost, lane.path, bytes.NewReader(encodingRequestBody(lane)))
+	req.Header.Set("Content-Type", "application/json")
+	w := &brokenClient{header: http.Header{}, wrote: make(chan struct{})}
+	p.mux.ServeHTTP(w, req)
+	select {
+	case <-w.wrote:
+	default:
+		t.Fatal("the proxy never wrote to the client")
+	}
+	if req.Context().Err() != nil {
+		t.Fatal("the request context was canceled; this case needs it live")
+	}
+}
+
+// A write to the client that fails with no cancellation and no upstream
+// error is a client disconnect: neither a failure nor a success, and the pin
+// stays.
+func TestStreamHealth_ClientWriteFailedDoesNotCount(t *testing.T) {
+	for _, lane := range streamedLanes() {
+		t.Run(lane.name, func(t *testing.T) {
+			plans := make(chan streamPlan, 1)
+			p := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), false, 30)
+			p.strike(t, lane, plans)
+			p.strike(t, lane, plans)
+			p.streamToBrokenClient(t, lane, plans)
+			if !p.srv.Balancer().IsBackendHealthy("be") {
+				t.Fatal("a failed client write counted as a backend failure")
+			}
+			p.strike(t, lane, plans)
+			if p.srv.Balancer().IsBackendHealthy("be") {
+				t.Error("a failed client write counted as a success: it reset the failure count")
+			}
+
+			sp := newStreamHealthProxy(t, lane, streamHealthUpstream(t, lane, plans), true, 30)
+			sp.streamToBrokenClient(t, lane, plans)
+			if n := sp.srv.Balancer().AffinityCacheSize(); n != 1 {
+				t.Errorf("%d affinity pins after a failed client write, want 1 (the pin stays)", n)
+			}
+		})
+	}
+}
+
+// The stream's end reason, then its outcome, when the client goes away at the
+// same time as something else happens: the order of streamEndReason decides.
+// A cap hit stays the backend's failure; an upstream error seen after the
+// client went away is not held against the backend. (End to end, nothing
+// observable lies between the cap read and the stream's close where a test
+// could cancel the request, so the ordering is pinned here.)
+func TestStreamEndReason_ClientGoneRaces(t *testing.T) {
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
+	cases := []struct {
+		name    string
+		readErr error
+		ctx     context.Context
+		end     EndReason
+		want    backendOutcome
+	}{
+		{"cap hit, client gone", &responseTooLargeError{limit: limitLine, max: mib}, gone, EndResponseTooLarge, outcomeFailure},
+		{"reset, client gone", reset, gone, EndClientDisconnect, outcomeNeutral},
+		{"canceled read, client gone", context.Canceled, gone, EndClientDisconnect, outcomeNeutral},
+		{"clean end, client gone", io.EOF, gone, EndComplete, outcomeSuccess},
+		{"write failed, client live", nil, context.Background(), EndClientDisconnect, outcomeNeutral},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			end := streamEndReason(nil, c.readErr, c.ctx)
+			if end != c.end {
+				t.Fatalf("streamEndReason = %s, want %s", end, c.end)
+			}
+			if got := classifyStreamEnd(end, c.readErr); got != c.want {
+				t.Errorf("classifyStreamEnd(%s) = %d, want %d", end, got, c.want)
+			}
+		})
+	}
+}
