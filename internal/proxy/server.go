@@ -386,10 +386,12 @@ const (
 // classifyErrorResponse maps an error that ends a request on the 502 path
 // (the reverse proxy's ErrorHandler: no response sent, or a non-streamed
 // body that could not be read) to its balancer outcome. clientGone reports
-// that the client's request context is done. The order matches streamEndReason: a cap hit is
-// the backend's failure even if the client has also gone away, then a
-// client that went away is not the backend's doing, then a timeout is not
-// either; any other error is a connection error, the backend's failure.
+// that the client's request context is done.
+//
+// The order matches streamEndReason: a cap hit is the backend's failure
+// even if the client has also gone away; then a client that went away is
+// not the backend's doing, and neither is a timeout; any other error is a
+// connection error, the backend's failure.
 func classifyErrorResponse(err error, clientGone bool) backendOutcome {
 	var tooLarge *responseTooLargeError
 	switch {

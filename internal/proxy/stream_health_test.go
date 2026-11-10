@@ -628,7 +628,8 @@ func TestClassifyErrorResponse(t *testing.T) {
 		{"client canceled", context.Canceled, gone, outcomeNeutral},
 		{"reset after the client went away", reset, gone, outcomeNeutral},
 		{"idle timeout", idleTimeoutError{time.Second}, live, outcomeNeutral},
-		{"header timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeNeutral},
+		{"network deadline", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeNeutral},
+		{"dial timeout", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeNeutral},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
