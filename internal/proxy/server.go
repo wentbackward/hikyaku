@@ -368,19 +368,41 @@ func streamEndReason(trip *loopTrip, readErr error, reqCtx context.Context) EndR
 	}
 }
 
-// streamOutcome is how a streamed 200 counts for the balancer once it ends.
-type streamOutcome int
+// backendOutcome is how a proxied request counts for the balancer.
+type backendOutcome int
 
 const (
-	// streamSucceeded: the backend served the stream. A health success.
-	streamSucceeded streamOutcome = iota
-	// streamFailed: the backend failed the stream. A health strike, and the
-	// affinity pin moves.
-	streamFailed
-	// streamNeutral: the stream ended early through no fault the backend is
-	// held to: no health effect, and the pin stays.
-	streamNeutral
+	// outcomeSuccess: the backend served the response. A health success.
+	outcomeSuccess backendOutcome = iota
+	// outcomeFailure: the backend failed the response. A health strike, and
+	// the affinity pin moves.
+	outcomeFailure
+	// outcomeNeutral: the request ended early through no fault the backend
+	// is held to (the client went away, or a timeout): no health effect, the
+	// pin stays, and FlowStats records a timeout.
+	outcomeNeutral
 )
+
+// classifyErrorResponse maps an error that ends a request on the 502 path
+// (the reverse proxy's ErrorHandler: no response sent, or a non-streamed
+// body that could not be read) to its balancer outcome. clientGone reports
+// that the client's request context is done. The order matches streamEndReason: a cap hit is
+// the backend's failure even if the client has also gone away, then a
+// client that went away is not the backend's doing, then a timeout is not
+// either; any other error is a connection error, the backend's failure.
+func classifyErrorResponse(err error, clientGone bool) backendOutcome {
+	var tooLarge *responseTooLargeError
+	switch {
+	case errors.As(err, &tooLarge):
+		return outcomeFailure
+	case clientGone:
+		return outcomeNeutral
+	case isTimeoutErr(err):
+		return outcomeNeutral
+	default:
+		return outcomeFailure
+	}
+}
 
 // classifyStreamEnd maps a streamed 200's end (streamEndReason) to its
 // balancer outcome. readErr is the first error the upstream body returned.
@@ -395,32 +417,53 @@ const (
 //     busy, not broken, the rule for every timeout.
 //   - A client that went away (the request context canceled, or the write
 //     to the client failed) is not the backend's doing.
-func classifyStreamEnd(end EndReason, readErr error) streamOutcome {
+func classifyStreamEnd(end EndReason, readErr error) backendOutcome {
 	switch end {
 	case EndComplete, EndStreamLoopAbort:
-		return streamSucceeded
+		return outcomeSuccess
 	case EndResponseTooLarge:
-		return streamFailed
+		return outcomeFailure
 	case EndUpstreamError:
 		if isTimeoutErr(readErr) {
-			return streamNeutral
+			return outcomeNeutral
 		}
-		return streamFailed
+		return outcomeFailure
 	default: // EndClientDisconnect
-		return streamNeutral
+		return outcomeNeutral
 	}
 }
 
 // isTimeoutErr reports whether err is a timeout: the backend's idle timeout
-// (timeout_seconds), or any error in the chain that reports Timeout() (a
-// network deadline, context.DeadlineExceeded).
+// (timeout_seconds), or an error that reports Timeout() true (a network
+// deadline, context.DeadlineExceeded), anywhere in its tree. Every error in
+// the tree is checked, through Unwrap() error and Unwrap() []error (as
+// errors.Join builds): errors.As would stop at the first error with a
+// Timeout method, even one that reports false and wraps a timeout.
 func isTimeoutErr(err error) bool {
 	var idle idleTimeoutError
-	if errors.As(err, &idle) {
+	return errors.As(err, &idle) || reportsTimeout(err)
+}
+
+// reportsTimeout walks err's tree by hand and reports whether any error in
+// it has a Timeout method that returns true.
+func reportsTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
 		return true
 	}
-	var t interface{ Timeout() bool }
-	return errors.As(err, &t) && t.Timeout()
+	switch u := err.(type) { //nolint:errorlint // the walk itself: each error's own Unwrap
+	case interface{ Unwrap() error }:
+		return reportsTimeout(u.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if reportsTimeout(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // usageCounts is the per-request token tally a lane parser extracts from an
@@ -1244,15 +1287,12 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			s.metrics.RequestDuration.Record(metricsCtx, elapsed, telemetry.Attrs(backendID, realModel, "error"))
 			s.metrics.RequestsTotal.Add(metricsCtx, 1, telemetry.Attrs(backendID, realModel, "error"))
 			if bal != nil {
-				// Track whether this is a timeout (backend busy, not dead)
-				var isTimeout bool
-				if netErr, ok := err.(interface{ Timeout() bool }); ok {
-					isTimeout = netErr.Timeout()
-				}
-				bal.CompleteAndDecr(backendID, false, isTimeout, 0)
-				// Invalidate pin for connection errors, but NOT timeouts.
-				// Timeout = backend is busy (long generation), not dead.
-				if !isTimeout {
+				// A connection error or a cap hit counts against the
+				// backend and moves the pin; a client that went away or a
+				// timeout (backend busy, not dead) counts neither way.
+				outcome := classifyErrorResponse(err, r.Context().Err() != nil)
+				bal.CompleteAndDecr(backendID, false, outcome == outcomeNeutral, 0)
+				if outcome == outcomeFailure {
 					bal.InvalidatePin(lbGroup, lbAffKey)
 				}
 			}
@@ -1832,11 +1872,11 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						// A client that went away or a timeout counts neither
 						// way and keeps the pin.
 						outcome := classifyStreamEnd(endReason, readErr)
-						bal.CompleteAndDecr(backendID, outcome == streamSucceeded, outcome == streamNeutral, 0)
+						bal.CompleteAndDecr(backendID, outcome == outcomeSuccess, outcome == outcomeNeutral, 0)
 						switch {
-						case outcome == streamFailed:
+						case outcome == outcomeFailure:
 							bal.InvalidatePin(lbGroup, lbAffKey)
-						case outcome == streamSucceeded && lbGroup != "":
+						case outcome == outcomeSuccess && lbGroup != "":
 							// The group's failover_on_status_codes, as for any
 							// completed response.
 							if grp, ok := st.cfg.Groups[lbGroup]; ok && grp.ShouldFailoverOnCode(resp.StatusCode) {

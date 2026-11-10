@@ -561,11 +561,11 @@ The proxy uses multiple independent signals to determine backend health. Operato
 - **Failure (5xx)** → increments the consecutive failure counter; after 3 strikes the backend is marked unhealthy and evicted from the pool
 - **Connection errors** (refused, reset, EOF) → same treatment as 5xx, plus immediate pin invalidation
 - **A response over a [response size cap](security.md#response-size-caps)** (a 502, or a stream cut off at the cap) → counts as a failure and moves the affinity pin. One oversized response is one strike; any success resets the count.
-- **A stream that fails mid-way** → a streamed 200 that ends with an upstream read error before its clean end (a connection reset, a truncated body, a TLS or decoding error) counts as a failure and moves the affinity pin, on every streamed lane (OpenAI and Anthropic SSE, Ollama NDJSON): the same errors are connection errors before the response header, and a cut-off stream is a failed response however far it got. These do not count against the backend:
-  - a client that goes away mid-stream (it disconnects, or the request is cancelled): not the backend's doing; health is untouched and the pin stays;
-  - a stream ended by [stream loop detection](#stream-loop-detection): the proxy's own decision on content the backend served, so it counts as a success;
-  - a timeout mid-stream, `timeout_seconds` included, under the timeout rule below.
-- **Timeouts** → ignored for health purposes. A timeout means the backend is busy (long generation), not broken. The timeout itself is the throttle.
+- **A stream that fails mid-way** → a streamed 200 that ends with an upstream read error before its clean end (a connection reset, a truncated body, a TLS or decoding error) counts as a failure and moves the affinity pin, on every streamed lane (OpenAI and Anthropic SSE, Ollama NDJSON): the same errors are connection errors before the response header, and a cut-off stream is a failed response however far it got. A stream ended by [stream loop detection](#stream-loop-detection) is not one: that is the proxy's own decision on content the backend served, so it counts as a success.
+- **A client that goes away** (it disconnects or cancels the request, before the response header, while a non-streamed body is read, or mid-stream) → not the backend's doing: the failure counter is untouched and the pin stays, on every lane. An upstream error the proxy sees after the client has gone counts the same way. A response over a cap stays a failure even then.
+- **Timeouts** → ignored for health purposes, on every lane: a response header timeout, and the backend's `timeout_seconds` idle timeout whether it expires before the header, while a non-streamed body is read, or mid-stream. A timeout means the backend is busy (long generation), not broken. The timeout itself is the throttle.
+
+Timeouts and client disconnects leave the failure counter alone, but they are not invisible: each is recorded as a timeout in the backend's flow stats, which raises its timeout-rate penalty in the composite load score (see *Quality & capacity* below), so a backend that keeps timing out is picked less often without being marked unhealthy.
 
 This is the primary health signal. A backend that serves messages is alive, regardless of what any probe says.
 
@@ -592,7 +592,7 @@ When a pinned backend fails, the affinity pin is invalidated so the next request
 - **5xx responses** → pin invalidated, backend excluded from selection for 10s cooldown
 - **A stream that fails mid-way or is cut off at a response cap** → pin invalidated, backend excluded from selection for 10s cooldown
 - **Timeouts** → pin NOT invalidated (backend busy, not dead)
-- **Client disconnects** → pin NOT invalidated
+- **Client disconnects** → pin NOT invalidated, before the response header or after it
 
 During the cooldown window, the failing backend is excluded from new affinity pins. Existing traffic on other backends is unaffected.
 

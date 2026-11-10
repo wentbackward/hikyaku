@@ -449,21 +449,21 @@ func TestClassifyStreamEnd(t *testing.T) {
 		name    string
 		end     EndReason
 		readErr error
-		want    streamOutcome
+		want    backendOutcome
 	}{
-		{"clean end", EndComplete, io.EOF, streamSucceeded},
-		{"stream loop abort", EndStreamLoopAbort, nil, streamSucceeded},
-		{"over a cap", EndResponseTooLarge, &responseTooLargeError{limit: limitLine, max: mib}, streamFailed},
-		{"connection reset", EndUpstreamError, reset, streamFailed},
-		{"wrapped reset", EndUpstreamError, fmt.Errorf("copy: %w", reset), streamFailed},
-		{"truncated body", EndUpstreamError, io.ErrUnexpectedEOF, streamFailed},
-		{"tls alert", EndUpstreamError, tls.AlertError(20), streamFailed},
-		{"idle timeout", EndUpstreamError, idleTimeoutError{time.Second}, streamNeutral},
-		{"wrapped idle timeout", EndUpstreamError, fmt.Errorf("read: %w", idleTimeoutError{time.Second}), streamNeutral},
-		{"network deadline", EndUpstreamError, deadline, streamNeutral},
-		{"context deadline", EndUpstreamError, context.DeadlineExceeded, streamNeutral},
-		{"client went away", EndClientDisconnect, context.Canceled, streamNeutral},
-		{"client write failed", EndClientDisconnect, nil, streamNeutral},
+		{"clean end", EndComplete, io.EOF, outcomeSuccess},
+		{"stream loop abort", EndStreamLoopAbort, nil, outcomeSuccess},
+		{"over a cap", EndResponseTooLarge, &responseTooLargeError{limit: limitLine, max: mib}, outcomeFailure},
+		{"connection reset", EndUpstreamError, reset, outcomeFailure},
+		{"wrapped reset", EndUpstreamError, fmt.Errorf("copy: %w", reset), outcomeFailure},
+		{"truncated body", EndUpstreamError, io.ErrUnexpectedEOF, outcomeFailure},
+		{"tls alert", EndUpstreamError, tls.AlertError(20), outcomeFailure},
+		{"idle timeout", EndUpstreamError, idleTimeoutError{time.Second}, outcomeNeutral},
+		{"wrapped idle timeout", EndUpstreamError, fmt.Errorf("read: %w", idleTimeoutError{time.Second}), outcomeNeutral},
+		{"network deadline", EndUpstreamError, deadline, outcomeNeutral},
+		{"context deadline", EndUpstreamError, context.DeadlineExceeded, outcomeNeutral},
+		{"client went away", EndClientDisconnect, context.Canceled, outcomeNeutral},
+		{"client write failed", EndClientDisconnect, nil, outcomeNeutral},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -557,6 +557,78 @@ func TestStreamHealth_BufferedIdleTimeoutKeepsPin(t *testing.T) {
 			}
 			if n := p.srv.Balancer().AffinityCacheSize(); n != 1 {
 				t.Errorf("%d affinity pins after an idle timeout, want 1 (the pin stays)", n)
+			}
+		})
+	}
+}
+
+// falseTimeout reports Timeout() false and wraps another error.
+type falseTimeout struct{ err error }
+
+func (e falseTimeout) Error() string { return "wrapper" }
+func (e falseTimeout) Timeout() bool { return false }
+func (e falseTimeout) Unwrap() error { return e.err }
+
+// isTimeoutErr checks every error in the tree, not only the first one with a
+// Timeout method.
+func TestIsTimeoutErr(t *testing.T) {
+	deadline := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"idle timeout", idleTimeoutError{time.Second}, true},
+		{"wrapped idle timeout", fmt.Errorf("read: %w", idleTimeoutError{time.Second}), true},
+		{"network deadline", deadline, true},
+		{"context deadline", context.DeadlineExceeded, true},
+		{"false Timeout wrapping a deadline", falseTimeout{deadline}, true},
+		{"false Timeout wrapping an idle timeout", falseTimeout{idleTimeoutError{time.Second}}, true},
+		{"joined with a timeout", errors.Join(io.ErrUnexpectedEOF, deadline), true},
+		{"wrapped join with a timeout", fmt.Errorf("copy: %w", errors.Join(reset, context.DeadlineExceeded)), true},
+		{"false Timeout alone", falseTimeout{io.EOF}, false},
+		{"connection reset", reset, false},
+		{"joined without a timeout", errors.Join(reset, io.ErrUnexpectedEOF), false},
+		{"context canceled", context.Canceled, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := isTimeoutErr(c.err); got != c.want {
+				t.Errorf("isTimeoutErr(%v) = %v, want %v", c.err, got, c.want)
+			}
+		})
+	}
+}
+
+// classifyErrorResponse (the 502 path): a cap hit is a failure even when the
+// client has gone too; a client that went away and a timeout are neutral;
+// any other error is a connection error, a failure.
+func TestClassifyErrorResponse(t *testing.T) {
+	const live, gone = false, true
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
+	capErr := &responseTooLargeError{limit: limitBody, max: mib}
+	cases := []struct {
+		name string
+		err  error
+		gone bool
+		want backendOutcome
+	}{
+		{"connection reset", reset, live, outcomeFailure},
+		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, live, outcomeFailure},
+		{"truncated body", io.ErrUnexpectedEOF, live, outcomeFailure},
+		{"over the body cap", capErr, live, outcomeFailure},
+		{"over the body cap, client gone", fmt.Errorf("read: %w", capErr), gone, outcomeFailure},
+		{"client canceled", context.Canceled, gone, outcomeNeutral},
+		{"reset after the client went away", reset, gone, outcomeNeutral},
+		{"idle timeout", idleTimeoutError{time.Second}, live, outcomeNeutral},
+		{"header timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeNeutral},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := classifyErrorResponse(c.err, c.gone); got != c.want {
+				t.Errorf("classifyErrorResponse(%v) = %d, want %d", c.err, got, c.want)
 			}
 		})
 	}
