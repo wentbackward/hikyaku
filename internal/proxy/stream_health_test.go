@@ -15,12 +15,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -344,6 +347,40 @@ func TestStreamHealth_CleanEndCountsAsSuccess(t *testing.T) {
 			sp.stream(t, lane, plans, endClean, clientReadToEnd)
 			if n := sp.srv.Balancer().AffinityCacheSize(); n != 1 {
 				t.Errorf("%d affinity pins after a clean stream, want 1", n)
+			}
+		})
+	}
+}
+
+// classifyStreamEnd decides by the end reason and the error's identity: no
+// error text is consulted, and a wrapped error classifies as its cause.
+func TestClassifyStreamEnd(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
+	deadline := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	cases := []struct {
+		name    string
+		end     EndReason
+		readErr error
+		want    streamOutcome
+	}{
+		{"clean end", EndComplete, io.EOF, streamSucceeded},
+		{"stream loop abort", EndStreamLoopAbort, nil, streamSucceeded},
+		{"over a cap", EndResponseTooLarge, &responseTooLargeError{limit: limitLine, max: mib}, streamFailed},
+		{"connection reset", EndUpstreamError, reset, streamFailed},
+		{"wrapped reset", EndUpstreamError, fmt.Errorf("copy: %w", reset), streamFailed},
+		{"truncated body", EndUpstreamError, io.ErrUnexpectedEOF, streamFailed},
+		{"tls alert", EndUpstreamError, tls.AlertError(20), streamFailed},
+		{"idle timeout", EndUpstreamError, idleTimeoutError{time.Second}, streamNeutral},
+		{"wrapped idle timeout", EndUpstreamError, fmt.Errorf("read: %w", idleTimeoutError{time.Second}), streamNeutral},
+		{"network deadline", EndUpstreamError, deadline, streamNeutral},
+		{"context deadline", EndUpstreamError, context.DeadlineExceeded, streamNeutral},
+		{"client went away", EndClientDisconnect, context.Canceled, streamNeutral},
+		{"client write failed", EndClientDisconnect, nil, streamNeutral},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := classifyStreamEnd(c.end, c.readErr); got != c.want {
+				t.Errorf("classifyStreamEnd(%s, %v) = %d, want %d", c.end, c.readErr, got, c.want)
 			}
 		})
 	}

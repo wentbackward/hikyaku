@@ -368,6 +368,61 @@ func streamEndReason(trip *loopTrip, readErr error, reqCtx context.Context) EndR
 	}
 }
 
+// streamOutcome is how a streamed 200 counts for the balancer once it ends.
+type streamOutcome int
+
+const (
+	// streamSucceeded: the backend served the stream. A health success.
+	streamSucceeded streamOutcome = iota
+	// streamFailed: the backend failed the stream. A health strike, and the
+	// affinity pin moves.
+	streamFailed
+	// streamNeutral: the stream ended early through no fault the backend is
+	// held to: no health effect, and the pin stays.
+	streamNeutral
+)
+
+// classifyStreamEnd maps a streamed 200's end (streamEndReason) to its
+// balancer outcome. readErr is the first error the upstream body returned.
+//
+//   - A clean end is a success. So is a stream loop abort: ending the stream
+//     is the proxy's own decision on content the backend served.
+//   - A cut-off at a response cap, and any other upstream read error before
+//     the stream's end (a reset, a truncated body, a TLS or decoding error),
+//     are the backend's failure, as the same errors are before the response
+//     header (the 502 path).
+//   - A timeout is not: a backend that sends nothing for timeout_seconds is
+//     busy, not broken, the rule for every timeout.
+//   - A client that went away (the request context canceled, or the write
+//     to the client failed) is not the backend's doing.
+func classifyStreamEnd(end EndReason, readErr error) streamOutcome {
+	switch end {
+	case EndComplete, EndStreamLoopAbort:
+		return streamSucceeded
+	case EndResponseTooLarge:
+		return streamFailed
+	case EndUpstreamError:
+		if isTimeoutErr(readErr) {
+			return streamNeutral
+		}
+		return streamFailed
+	default: // EndClientDisconnect
+		return streamNeutral
+	}
+}
+
+// isTimeoutErr reports whether err is a timeout: the backend's idle timeout
+// (timeout_seconds), or any error in the chain that reports Timeout() (a
+// network deadline, context.DeadlineExceeded).
+func isTimeoutErr(err error) bool {
+	var idle idleTimeoutError
+	if errors.As(err, &idle) {
+		return true
+	}
+	var t interface{ Timeout() bool }
+	return errors.As(err, &t) && t.Timeout()
+}
+
 // usageCounts is the per-request token tally a lane parser extracts from an
 // upstream response. The classes are kept separate on purpose: total input is
 // prompt + cacheRead + cacheWrite, and each class is priced differently.
@@ -1755,6 +1810,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					if trip != nil {
 						loopChannel = trip.channel.String()
 					}
+					endReason := streamEndReason(trip, readErr, reqCtx)
 					s.emitUsage(UsageEvent{
 						Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
 						Backend: backendID, BackendType: backendType,
@@ -1763,39 +1819,27 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
 						ReasoningTokens: counts.reasoning, WebSearchRequests: counts.webSearch,
 						Streamed: true, Status: status, Duration: time.Since(t0),
-						EndReason: streamEndReason(trip, readErr, reqCtx), LoopChannel: loopChannel,
+						EndReason: endReason, LoopChannel: loopChannel,
 					})
 					elapsed := time.Since(t0).Seconds()
 					s.metrics.ActiveRequests.Add(metricsCtx, -1, telemetry.BackendAttrs(backendID, realModel))
 					s.metrics.RequestDuration.Record(metricsCtx, elapsed, telemetry.Attrs(backendID, realModel, statusStr))
 					s.metrics.RequestsTotal.Add(metricsCtx, 1, telemetry.Attrs(backendID, realModel, statusStr))
 					if bal != nil {
-						// Detect timeout: context cancellation or read timeout.
-						// reqCtx is the cancellable request context (client disconnect).
-						// metricsCtx is WithoutCancel — not useful for this check.
-						var isTimeout bool
-						if readErr != nil {
-							if netErr, ok := readErr.(interface{ Timeout() bool }); ok {
-								isTimeout = netErr.Timeout()
-							}
-						}
-						if reqCtx.Err() != nil {
-							isTimeout = true
-						}
-						// A response over a cap is the backend's failure, as on
-						// the 502 path (the ErrorHandler): it counts against
-						// the backend's health and moves the pin.
-						bal.CompleteAndDecr(backendID, resp.StatusCode == http.StatusOK && capErr == nil, isTimeout, 0)
-						// Invalidate pin based on group failover config (5xx always + configured codes)
-						if !isTimeout && capErr != nil {
+						// A stream the backend failed (a read error before its
+						// end, or a cap hit) counts against its health and
+						// moves the pin, as on the 502 path (the ErrorHandler).
+						// A client that went away or a timeout counts neither
+						// way and keeps the pin.
+						outcome := classifyStreamEnd(endReason, readErr)
+						bal.CompleteAndDecr(backendID, outcome == streamSucceeded, outcome == streamNeutral, 0)
+						switch {
+						case outcome == streamFailed:
 							bal.InvalidatePin(lbGroup, lbAffKey)
-						} else if !isTimeout && lbGroup != "" {
+						case outcome == streamSucceeded && lbGroup != "":
+							// The group's failover_on_status_codes, as for any
+							// completed response.
 							if grp, ok := st.cfg.Groups[lbGroup]; ok && grp.ShouldFailoverOnCode(resp.StatusCode) {
-								bal.InvalidatePin(lbGroup, lbAffKey)
-							}
-						} else if !isTimeout {
-							// No group configured — 5xx always triggers failover
-							if resp.StatusCode >= 500 {
 								bal.InvalidatePin(lbGroup, lbAffKey)
 							}
 						}

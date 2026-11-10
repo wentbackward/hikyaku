@@ -561,6 +561,10 @@ The proxy uses multiple independent signals to determine backend health. Operato
 - **Failure (5xx)** → increments the consecutive failure counter; after 3 strikes the backend is marked unhealthy and evicted from the pool
 - **Connection errors** (refused, reset, EOF) → same treatment as 5xx, plus immediate pin invalidation
 - **A response over a [response size cap](security.md#response-size-caps)** (a 502, or a stream cut off at the cap) → counts as a failure and moves the affinity pin. One oversized response is one strike; any success resets the count.
+- **A stream that fails mid-way** → a streamed 200 that ends with an upstream read error before its clean end (a connection reset, a truncated body, a TLS or decoding error) counts as a failure and moves the affinity pin, on every streamed lane (OpenAI and Anthropic SSE, Ollama NDJSON): the same errors are connection errors before the response header, and a cut-off stream is a failed response however far it got. These do not count against the backend:
+  - a client that goes away mid-stream (it disconnects, or the request is cancelled): not the backend's doing; health is untouched and the pin stays;
+  - a stream ended by [stream loop detection](#stream-loop-detection): the proxy's own decision on content the backend served, so it counts as a success;
+  - a timeout mid-stream, `timeout_seconds` included, under the timeout rule below.
 - **Timeouts** → ignored for health purposes. A timeout means the backend is busy (long generation), not broken. The timeout itself is the throttle.
 
 This is the primary health signal. A backend that serves messages is alive, regardless of what any probe says.
@@ -586,7 +590,9 @@ If a backend has active requests (`InFlight > 0`), it is exempt from probe-based
 When a pinned backend fails, the affinity pin is invalidated so the next request migrates to a healthy peer:
 - **Connection errors** → pin invalidated, backend excluded from selection for 10s cooldown
 - **5xx responses** → pin invalidated, backend excluded from selection for 10s cooldown
+- **A stream that fails mid-way or is cut off at a response cap** → pin invalidated, backend excluded from selection for 10s cooldown
 - **Timeouts** → pin NOT invalidated (backend busy, not dead)
+- **Client disconnects** → pin NOT invalidated
 
 During the cooldown window, the failing backend is excluded from new affinity pins. Existing traffic on other backends is unaffected.
 
