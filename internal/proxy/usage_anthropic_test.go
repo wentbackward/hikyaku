@@ -341,6 +341,15 @@ func TestAnthropicStream_LaterUsageRedividesInputClasses(t *testing.T) {
 			deltas: []string{`{"input_tokens":0,"output_tokens":30}`},
 			want:   usageCounts{prompt: 95, completion: 30, cacheRead: 64},
 		},
+		// Deliberate: a reported 0 beside a positive input is the provider's
+		// last word, as in Anthropic's SDK accumulators, although the prompt
+		// total shrinks. If it is wrong, it under-counts and never over-counts.
+		{
+			name:   "ReportedZeroCacheClassesBesideInputAreTaken",
+			start:  `{"input_tokens":27,"cache_read_input_tokens":10779}`,
+			deltas: []string{`{"input_tokens":27,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":30}`},
+			want:   usageCounts{prompt: 27, completion: 30},
+		},
 		{
 			name:   "UnusableValueIsNotAReportOfZero",
 			start:  `{"input_tokens":95,"cache_creation_input_tokens":10}`,
