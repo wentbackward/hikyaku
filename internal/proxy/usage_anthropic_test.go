@@ -33,6 +33,10 @@ import (
 //   - anthropic_messages_web_search.json: the non-streamed web search usage.
 //   - anthropic_messages_stream_web_search_cache_tiers.sse: both features in
 //     one stream, the final message_delta carrying every class.
+//   - anthropic_messages_stream_input_moves_to_cache_read.sse: the usage
+//     objects Together's Messages API sends. message_start counts the whole
+//     prompt as input_tokens (95); the final message_delta moves the cached
+//     part to cache_read_input_tokens (31 + 64).
 
 // recordedUsageServer serves raw with the given content type and extra
 // response headers (flushing per line, so streams arrive chunked) from a
@@ -147,6 +151,10 @@ var anthropicUsageCases = []anthropicUsageCase{
 		want: usageCounts{prompt: 10682, completion: 510, cacheRead: 3600, cacheWrite: 248, cacheWrite5m: 148, cacheWrite1h: 100, webSearch: 2},
 	},
 	{
+		name: "StreamFinalUsageMovesInputToCacheRead", fixture: "anthropic_messages_stream_input_moves_to_cache_read.sse", stream: true,
+		want: usageCounts{prompt: 31, completion: 30, cacheRead: 64},
+	},
+	{
 		name: "NonStreamCacheWriteTiers", fixture: "anthropic_messages_cache_tiers.json",
 		want: usageCounts{prompt: 2048, completion: 503, cacheRead: 1800, cacheWrite: 248, cacheWrite5m: 148, cacheWrite1h: 100},
 	},
@@ -170,13 +178,23 @@ func TestWithUsageObserver_AnthropicLane_RecordedUsage(t *testing.T) {
 	}
 }
 
-// llm_prompt_tokens_total gets the provider's final input_tokens: on a
-// server-tool stream that is message_delta's cumulative figure, not the
-// smaller message_start one, and it is counted once.
-func TestAnthropicStream_PromptTokensMetricTakesFinalCumulativeInput(t *testing.T) {
-	_, lr := proxyRecorded(t, "anthropic", "/v1/messages", "anthropic_messages_stream_web_search.sse", true, nil)
-	if got := lr.promptTokensTotal(t); got != 10682 {
-		t.Errorf("llm_prompt_tokens_total = %d, want 10682 (final message_delta input_tokens)", got)
+// llm_prompt_tokens_total gets the provider's final input_tokens, counted
+// once, whether message_delta raises message_start's figure (server-side
+// tool turns) or lowers it (input reclassified as cache reads).
+func TestAnthropicStream_PromptTokensMetricTakesFinalInput(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		want    int64
+	}{
+		{"anthropic_messages_stream_web_search.sse", 10682},
+		{"anthropic_messages_stream_input_moves_to_cache_read.sse", 31},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			_, lr := proxyRecorded(t, "anthropic", "/v1/messages", tc.fixture, true, nil)
+			if got := lr.promptTokensTotal(t); got != tc.want {
+				t.Errorf("llm_prompt_tokens_total = %d, want %d (final message_delta input_tokens)", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -266,15 +284,89 @@ func TestAnthropicStream_NullClassesKeepEarlierValues(t *testing.T) {
 	}
 }
 
-// Cumulative counts never fall: a delta reporting a smaller value than an
-// earlier one (a non-compliant placeholder) does not lower the class.
-func TestAnthropicStream_SmallerDeltaValueDoesNotLowerClass(t *testing.T) {
+// The input classes divide one prompt, so a later usage object may move
+// tokens between them: each class it reports replaces the earlier value, in
+// either direction and down to 0, and a class it does not report is kept.
+func TestAnthropicStream_LaterUsageRedividesInputClasses(t *testing.T) {
+	cases := []struct {
+		name, start string
+		deltas      []string
+		want        usageCounts
+	}{
+		{
+			name:   "FullyCachedPromptHasZeroInput",
+			start:  `{"input_tokens":95,"cache_read_input_tokens":0}`,
+			deltas: []string{`{"input_tokens":0,"cache_read_input_tokens":95,"output_tokens":30}`},
+			want:   usageCounts{completion: 30, cacheRead: 95},
+		},
+		{
+			name:   "InputMovesToCacheWriteWithItsSplit",
+			start:  `{"input_tokens":500}`,
+			deltas: []string{`{"input_tokens":20,"cache_creation_input_tokens":480,"output_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":400,"ephemeral_1h_input_tokens":80}}`},
+			want:   usageCounts{prompt: 20, completion: 30, cacheWrite: 480, cacheWrite5m: 400, cacheWrite1h: 80},
+		},
+		{
+			name:   "CacheReadMovesBackToInput",
+			start:  `{"input_tokens":31,"cache_read_input_tokens":64}`,
+			deltas: []string{`{"input_tokens":95,"cache_read_input_tokens":0,"output_tokens":30}`},
+			want:   usageCounts{prompt: 95, completion: 30},
+		},
+		{
+			name:  "LastOfSeveralDeltasWins",
+			start: `{"input_tokens":95}`,
+			deltas: []string{
+				`{"input_tokens":63,"cache_read_input_tokens":32,"output_tokens":10}`,
+				`{"input_tokens":31,"cache_read_input_tokens":64,"output_tokens":30}`,
+			},
+			want: usageCounts{prompt: 31, completion: 30, cacheRead: 64},
+		},
+		{
+			name:  "ZeroPlaceholderAfterTheMoveChangesNothing",
+			start: `{"input_tokens":95}`,
+			deltas: []string{
+				`{"input_tokens":31,"cache_read_input_tokens":64,"output_tokens":30}`,
+				`{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}`,
+			},
+			want: usageCounts{prompt: 31, completion: 30, cacheRead: 64},
+		},
+		{
+			name:   "LoweredInputAloneKeepsCacheClasses",
+			start:  `{"input_tokens":95,"cache_read_input_tokens":64}`,
+			deltas: []string{`{"input_tokens":31,"output_tokens":30}`},
+			want:   usageCounts{prompt: 31, completion: 30, cacheRead: 64},
+		},
+		{
+			name:   "ZeroInputAloneIsAPlaceholder",
+			start:  `{"input_tokens":95,"cache_read_input_tokens":64}`,
+			deltas: []string{`{"input_tokens":0,"output_tokens":30}`},
+			want:   usageCounts{prompt: 95, completion: 30, cacheRead: 64},
+		},
+		{
+			name:   "UnusableValueIsNotAReportOfZero",
+			start:  `{"input_tokens":95,"cache_creation_input_tokens":10}`,
+			deltas: []string{`{"input_tokens":-1,"cache_read_input_tokens":64,"cache_creation_input_tokens":"n/a","output_tokens":30}`},
+			want:   usageCounts{prompt: 95, completion: 30, cacheRead: 64, cacheWrite: 10},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := anthropicStream(t, tc.start, tc.deltas...); got != tc.want {
+				t.Errorf("usage() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Output tokens and web search requests are plain running counters, not
+// parts of a shared total: nothing can move out of them, so a smaller later
+// value (a non-compliant placeholder) does not lower them.
+func TestAnthropicStream_SmallerDeltaValueDoesNotLowerCounters(t *testing.T) {
 	got := anthropicStream(t,
-		`{"input_tokens":100,"cache_read_input_tokens":60,"output_tokens":1,"server_tool_use":{"web_search_requests":2}}`,
-		`{"input_tokens":1,"cache_read_input_tokens":1,"output_tokens":30,"server_tool_use":{"web_search_requests":1}}`,
+		`{"input_tokens":100,"output_tokens":1,"server_tool_use":{"web_search_requests":2}}`,
+		`{"output_tokens":30,"server_tool_use":{"web_search_requests":1}}`,
 		`{"output_tokens":5}`,
 	)
-	if want := (usageCounts{prompt: 100, completion: 30, cacheRead: 60, webSearch: 2}); got != want {
+	if want := (usageCounts{prompt: 100, completion: 30, webSearch: 2}); got != want {
 		t.Errorf("usage() = %+v, want %+v", got, want)
 	}
 }
@@ -291,11 +383,11 @@ func TestAnthropicStream_ZeroInputMessageDeltaKeepsMessageStart(t *testing.T) {
 }
 
 // The cache-write split belongs to the cache_creation_input_tokens total it
-// was reported with. A delta reporting the (same or larger) total with a
-// positive split replaces the split; otherwise the earlier split is kept,
-// as the SDK keeps an omitted cache_creation: it still fits the total, and
-// the remainder is cache write of unreported lifetime. An absent or smaller
-// total keeps the earlier total and split.
+// was reported with. A delta reporting a total with a positive split
+// replaces both. A total without one keeps the earlier split, as the SDK
+// keeps an omitted cache_creation, while that split still fits (the
+// remainder is cache write of unreported lifetime) and drops it when the
+// total fell below it. An absent total keeps the earlier total and split.
 func TestAnthropicStream_CacheWriteSplitFollowsItsTotal(t *testing.T) {
 	start := `{"input_tokens":100,"cache_creation_input_tokens":248,"output_tokens":1,"cache_creation":{"ephemeral_5m_input_tokens":148,"ephemeral_1h_input_tokens":100}}`
 	cases := []struct {
@@ -328,9 +420,19 @@ func TestAnthropicStream_CacheWriteSplitFollowsItsTotal(t *testing.T) {
 			want:  usageCounts{prompt: 100, completion: 9, cacheWrite: 248, cacheWrite5m: 148, cacheWrite1h: 100},
 		},
 		{
-			name:  "SmallerTotalKeepsEarlierPair",
+			name:  "SmallerTotalWithSplitReplacesPair",
 			delta: `{"cache_creation_input_tokens":10,"output_tokens":9,"cache_creation":{"ephemeral_5m_input_tokens":10,"ephemeral_1h_input_tokens":0}}`,
-			want:  usageCounts{prompt: 100, completion: 9, cacheWrite: 248, cacheWrite5m: 148, cacheWrite1h: 100},
+			want:  usageCounts{prompt: 100, completion: 9, cacheWrite: 10, cacheWrite5m: 10},
+		},
+		{
+			name:  "SmallerTotalWithoutSplitDropsSplitThatNoLongerFits",
+			delta: `{"cache_creation_input_tokens":200,"output_tokens":9}`,
+			want:  usageCounts{prompt: 100, completion: 9, cacheWrite: 200},
+		},
+		{
+			name:  "ZeroTotalBesidePositiveInputClearsPair",
+			delta: `{"input_tokens":348,"cache_creation_input_tokens":0,"output_tokens":9}`,
+			want:  usageCounts{prompt: 348, completion: 9},
 		},
 		{
 			name:  "LargerTotalWithoutSplitKeepsEarlierSplit",
