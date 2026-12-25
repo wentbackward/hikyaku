@@ -64,21 +64,21 @@ decimal integer within int64 (repeated values must agree; they are never
 summed).
 
 Streamed Anthropic responses carry the input classes in `message_start` and
-again, **cumulatively**, in `message_delta`. On a turn with server-side
-tools (web search) the final `message_delta` reports more input than
-`message_start`. Core merges each usage object class by class, as
-Anthropic's SDK does: a class a `message_delta` omits (or sends as `null`)
-is not applicable to it, so the earlier value survives, and each class
-takes the larger of its earlier and its new value (cumulative counts never
-fall, so on a compliant stream that is the last value, and a zero
-placeholder never erases a count). `output_tokens` comes from the
-`message_delta` events the same way, and `server_tool_use` is read as one
-object. The cache-write split stays with the total it was reported with:
-an event that reports the (same or larger) total with a positive
-`cache_creation` split replaces the split; otherwise the earlier split is
-kept, as the SDK keeps an omitted `cache_creation` (it still fits the
-total, and the remainder is cache write of unreported lifetime). An absent
-or smaller total keeps the earlier total and split.
+again, **cumulatively**, in `message_delta`. The final `message_delta` can
+report more input than `message_start` (a turn with server-side tools, such
+as web search) or divide the same prompt differently: some
+Anthropic-compatible providers count the whole prompt as `input_tokens` in
+`message_start` and move the cached part to `cache_read_input_tokens` at the
+end. So core meters the last reported value of each input class (input,
+cache read, cache write), higher or lower, as Anthropic's SDKs do: a class a
+usage object reports replaces the earlier value, `0` included, and a class
+it omits (or sends as `null`) keeps it. A usage object with no positive
+input class is a placeholder and changes none of them. `output_tokens`
+(from the `message_delta` events) and the web search count are plain
+running counters, so their largest value is final. The cache-write split
+stays within its total: a total reported with a positive `cache_creation`
+split replaces both; otherwise the earlier split is kept, unless the total
+fell below it (then it is dropped).
 `llm_prompt_tokens_total` gets the same final `input_tokens`. A stream cut
 before `message_stop` (client disconnect, upstream error, loop abort, or an
 upstream that just stops) reports the usage it carried so far, so

@@ -2407,17 +2407,25 @@ func (c usageCounts) hasCounts() bool {
 }
 
 // jsonCount reads a non-negative integer token count from a decoded JSON
-// object; a missing, non-numeric, negative, non-finite or out-of-range
-// value counts as zero. Values at or above 2^63 are rejected because their
-// conversion to int64 is implementation-defined in Go (MinInt64 on amd64).
+// object; a missing or unusable value (see jsonCountOK) counts as zero.
 // Reading from a nil map is safe, so callers can pass a missing sub-object
 // through.
 func jsonCount(obj map[string]interface{}, key string) int64 {
-	v, _ := obj[key].(float64)
-	if math.IsNaN(v) || v <= 0 || v >= 0x1p63 {
-		return 0
+	n, _ := jsonCountOK(obj, key)
+	return n
+}
+
+// jsonCountOK is jsonCount that also reports whether obj carries a usable
+// count at key, so a reported 0 can be told from no report. A missing, null,
+// non-numeric, negative, non-finite or out-of-range value is not usable.
+// Values at or above 2^63 are rejected because their conversion to int64 is
+// implementation-defined in Go (MinInt64 on amd64).
+func jsonCountOK(obj map[string]interface{}, key string) (int64, bool) {
+	v, ok := obj[key].(float64)
+	if !ok || math.IsNaN(v) || v < 0 || v >= 0x1p63 {
+		return 0, false
 	}
-	return int64(v)
+	return int64(v), true
 }
 
 // logNonStreamingResponse extracts and logs the assistant's text content from a non-streaming response.

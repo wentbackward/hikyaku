@@ -92,11 +92,12 @@ type sseParser struct {
 	// Anthropic accumulates usage across events until the flush on
 	// message_stop / [DONE] moves it into the fields above. anthropicIn holds
 	// every class but output (input, both cache classes, the cache-write
-	// split, web search requests), merged class by class from message_start
-	// and each message_delta (mergeAnthropicUsage). message_delta usage is
-	// cumulative, so the last value of each class is final; on a server-tool
-	// turn its input_tokens exceed message_start's. anthropicOutputTokens is
-	// the message_delta output_tokens, merged the same way.
+	// split, web search requests), merged from message_start and each
+	// message_delta (mergeAnthropicUsage). message_delta usage is
+	// cumulative for the whole message, so the last reported value of each
+	// input class is final: higher than message_start's on a server-tool
+	// turn, lower when the provider moves input to a cache class.
+	// anthropicOutputTokens is the largest message_delta output_tokens.
 	anthropicIn           usageCounts
 	anthropicOutputTokens int64
 	// anthropicFlushed is set by the first flush (message_stop, [DONE] or
@@ -376,9 +377,10 @@ func (p *sseParser) handleAnthropicEvent(evt map[string]interface{}) {
 		}
 
 	case "message_delta":
-		// output_tokens arrive here, and the input classes again. Both are
-		// cumulative, so the last (largest) delta is final; on a server-tool
-		// turn its input_tokens exceed message_start's.
+		// output_tokens arrive here, and the input classes again
+		// (mergeAnthropicUsage). output_tokens is a cumulative counter that
+		// nothing can move out of, so a smaller later value is a
+		// placeholder and the largest is final.
 		if usage, ok := evt["usage"].(map[string]interface{}); ok && !p.anthropicFlushed {
 			p.anthropicOutputTokens = max(p.anthropicOutputTokens, jsonCount(usage, "output_tokens"))
 			p.mergeAnthropicUsage(usage)
@@ -390,33 +392,48 @@ func (p *sseParser) handleAnthropicEvent(evt map[string]interface{}) {
 }
 
 // mergeAnthropicUsage folds one Anthropic usage object (message_start's or a
-// message_delta's) into the pending classes other than output, class by
-// class, as Anthropic's own SDK accumulator does: message_delta usage is
-// cumulative, and a class it omits (or sends as null) is not applicable to
-// it, so the earlier value must survive. Each class takes the larger of its
-// earlier value and this object's. Cumulative counts never fall, so on a
-// compliant stream that is the last reported value, and a zero placeholder
-// (or an omitted key, which jsonCount reads as zero) never erases a count.
-// server_tool_use is read as one object, the way the SDK replaces it.
+// message_delta's) into the pending classes other than output.
 //
-// The cache-write total merges like the other classes. Its split is taken
-// from this object only when the object reports the resulting total itself
-// and a split with a positive tier for it (anthropicUsage has already
-// dropped a split that does not fit this object's own total, or that has
-// no total). Otherwise the earlier split is kept, as the SDK keeps an
-// omitted cache_creation: it was reported for a total no larger than the
-// current one, so it still fits, and any remainder is cache write whose
-// lifetime the provider has not reported.
+// Input, cache read and cache write divide one prompt between them, and a
+// later object may divide it differently: a provider can count the whole
+// prompt as input in message_start and move the cached part to cache reads
+// in the final message_delta. So, as in Anthropic's own SDK accumulators,
+// each of these classes the object reports replaces the earlier value,
+// higher or lower, 0 included; one it omits (or sends as null) is not
+// applicable to it and keeps the earlier value. Taking the larger value per
+// class instead would count the moved tokens twice. Unlike the SDKs, an
+// object with no positive input class is a placeholder and changes none of
+// them: every request has a prompt.
+//
+// The cache-write split stays within its total. A positive split that fits
+// the total reported beside it replaces the earlier one (anthropicUsage has
+// already dropped any other). Otherwise the earlier split is kept, as the
+// SDKs keep an omitted cache_creation, unless the total fell below it; any
+// remainder is cache write whose lifetime the provider has not reported.
+//
+// Web search requests are a separate cumulative counter that nothing can
+// move out of, so the largest value is final.
 func (p *sseParser) mergeAnthropicUsage(usage map[string]interface{}) {
 	u := anthropicUsage(usage)
 	in := &p.anthropicIn
-	in.prompt = max(in.prompt, u.prompt)
-	in.cacheRead = max(in.cacheRead, u.cacheRead)
 	in.webSearch = max(in.webSearch, u.webSearch)
-	in.cacheWrite = max(in.cacheWrite, u.cacheWrite)
-	if u.cacheWrite == in.cacheWrite && (u.cacheWrite5m > 0 || u.cacheWrite1h > 0) {
-		*in = in.withCacheWriteSplit(cacheWriteSplit{m5: u.cacheWrite5m, h1: u.cacheWrite1h})
+	if u.prompt == 0 && u.cacheRead == 0 && u.cacheWrite == 0 {
+		return
 	}
+	for key, class := range map[string]*int64{
+		"input_tokens":                &in.prompt,
+		"cache_read_input_tokens":     &in.cacheRead,
+		"cache_creation_input_tokens": &in.cacheWrite,
+	} {
+		if n, ok := jsonCountOK(usage, key); ok {
+			*class = n
+		}
+	}
+	split := cacheWriteSplit{m5: in.cacheWrite5m, h1: in.cacheWrite1h}
+	if u.cacheWrite5m > 0 || u.cacheWrite1h > 0 {
+		split = cacheWriteSplit{m5: u.cacheWrite5m, h1: u.cacheWrite1h}
+	}
+	*in = in.withCacheWriteSplit(split)
 }
 
 // recordAnthropicTokens flushes the counts accumulated across Anthropic
