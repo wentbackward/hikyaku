@@ -231,6 +231,12 @@ func CloneValue(v interface{}) interface{} {
 			out[k] = CloneValue(e)
 		}
 		return out
+	case map[interface{}]interface{}: // YAML with a key that is no string
+		out := maps.Clone(v)
+		for k, e := range out {
+			out[k] = CloneValue(e)
+		}
+		return out
 	case []interface{}:
 		out := slices.Clone(v)
 		for i, e := range out {

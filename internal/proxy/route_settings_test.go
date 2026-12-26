@@ -82,6 +82,13 @@ var routeSettingCases = []struct {
 		`"stream":false`, `"stream":false,"options":{"seed":1}`,
 	},
 	{
+		"clamp system blocks with a system prompt", "anthropic", "/v1/messages", `
+    system_prompt: {append: Be terse.}
+    clamp:
+      system: [{type: text, text: Hello.}]`,
+		`"x":1`, `"x":2`,
+	},
+	{
 		"inject merged into defaults", "openai", "/v1/chat/completions", `
     defaults:
       meta: {a: 1}
@@ -136,6 +143,13 @@ func TestRouteSettings_OneRequestDoesNotChangeTheNext(t *testing.T) {
 			send(tc.other)
 			if again := send(tc.probe); !reflect.DeepEqual(again, first) {
 				t.Errorf("the same request reached the backend as\n%v\nand after another request as\n%v", first, again)
+			}
+
+			// The configuration is still what a second load of it gives.
+			fresh, freshBackend := newRouteServer(t, nil, tc.backendType, tc.routeBlock)
+			defer freshBackend.Close()
+			if got, want := s.Config().Routes, fresh.Config().Routes; !reflect.DeepEqual(got, want) {
+				t.Errorf("after the requests the configured routes are\n%+v\nwant\n%+v", got, want)
 			}
 		})
 	}
