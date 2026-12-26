@@ -20,11 +20,14 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
   passed on with no tokens counted. Now a stream is also watched for loops and
   passed on as it comes, whoever asked for it. `UsageEvent.Streamed` says what the
   answer was; the request journal's `streaming` is still what the request asked.
+  Tokens in a stream's last line are counted when that line has no line end, and so
+  are those of an answer that begins with a byte order mark.
   One JSON object in answer to `stream: true` is limited by `max_response_body_mb`
   (256), no longer by `max_response_line_mb` (16), and a copy is held until its end.
 - **The metric label `model` is `(unrouted)` for a request without a route.** With
   `passthrough_unrouted` it was the name the caller sent, so one caller could create
-  any number of time series. For the figures of a model, give it a route or a
+  any number of time series. A dashboard or alert that uses those names finds them no
+  more: for the figures of a model, give it a route or a
   [family](configuration.md#families-of-models). Usage events still have the name.
 - **A `stream` that is not `true`, `false` or `null` gets a 400.** Values such as
   `"true"` or `1` were passed on, and a tolerant backend then streamed without
@@ -72,8 +75,9 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
   are often the same in every session. This also changes a configured
   `key: first_user_message` without a `max_content_bytes`, or with 0: it read 2048
   bytes and now reads the whole message.
-  - Sessions that shared one backend can now spread over the group. Each backend then
-    builds its own prompt cache of the beginning they share.
+  - After the upgrade, sessions that all went to one backend spread over the group.
+    The provider's prompt cache is used less at first, so input tokens cost more for a
+    while: each backend builds its own cache of the beginning that sessions share.
   - A client without a session ID that changes its first message after byte 2048
     between turns now changes the backend too.
   - `affinity: {key: first_user_message, max_content_bytes: 2048}` gives the old

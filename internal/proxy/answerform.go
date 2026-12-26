@@ -18,18 +18,26 @@ import (
 //   - If none was, startsAsStream looks before the headers are sent: an object is
 //     then read whole, and a stream is passed on as it comes.
 
-// maxStartBytes is how much of a body is looked at to learn its form, after the
-// white space that providers send to keep a connection open while the model works.
+// maxStartBytes is how much of a body is looked at to learn its form, after what
+// trimStart takes away.
 const maxStartBytes = 4096
 
-const blank = " \t\r\n"
+const byteOrderMark = "\ufeff"
 
-// answerForm tells a stream from one object by the start of the body, which has
-// no leading white space. known is false when more of it is needed. expected says
+// trimStart takes away the white space that providers send to keep a connection
+// open while the model works, and a byte order mark. No parser reads the mark.
+func trimStart(b []byte) []byte {
+	const blank = " \t\r\n"
+	b = bytes.TrimPrefix(bytes.TrimLeft(b, blank), []byte(byteOrderMark))
+	return bytes.TrimLeft(b, blank)
+}
+
+// answerForm tells a stream from one object by the start of the body, after
+// trimStart. known is false when more of it is needed. expected says
 // that a stream was asked for or is what the Content-Type says.
 func answerForm(backendType string, start []byte, expected bool) (stream, known bool) {
-	if len(start) == 0 {
-		return false, false
+	if len(start) < len(byteOrderMark) && bytes.HasPrefix([]byte(byteOrderMark), start) {
+		return false, false // nothing yet, or a part of the mark
 	}
 	if backendType == "ollama" {
 		return jsonLinesForm(start)
@@ -80,9 +88,9 @@ func startsAsStream(resp *http.Response, backendType string) bool {
 	}
 	body := &startedBody{ReadCloser: resp.Body}
 	resp.Body = body
-	skip := 0 // leading white space, counted once: there can be much of it
+	skip := 0 // what trimStart takes away, counted once: there can be much of it
 	for {
-		skip = len(body.start) - len(bytes.TrimLeft(body.start[skip:], blank))
+		skip = len(body.start) - len(trimStart(body.start[skip:]))
 		start := body.start[skip:]
 		if stream, known := answerForm(backendType, start, labeled); known {
 			return stream
@@ -118,11 +126,11 @@ func (p *answerParser) feed(in []byte) (forward int, abortTail []byte) {
 	case p.known:
 		return p.streamParser.feed(in)
 	}
-	before, news := len(p.start), in
-	if before == 0 {
-		news = bytes.TrimLeft(in, blank)
-	}
-	p.start = append(p.start, news...)
+	before := len(p.start)
+	p.start = append(p.start, in...)
+	trimmed := len(p.start)
+	p.start = trimStart(p.start)
+	trimmed -= len(p.start)
 	stream, known := answerForm(p.backendType, p.start, true)
 	if !known && len(p.start) < maxStartBytes {
 		return len(in), nil
@@ -136,7 +144,7 @@ func (p *answerParser) feed(in []byte) (forward int, abortTail []byte) {
 	}
 	// The lane's parser counts from the start, of which a part was passed on.
 	n, abortTail := p.streamParser.feed(start)
-	return max(0, n-before) + len(in) - len(news), abortTail
+	return max(0, trimmed+n-before), abortTail
 }
 
 func (p *answerParser) recordFinal() {

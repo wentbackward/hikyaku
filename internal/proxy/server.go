@@ -2644,6 +2644,7 @@ func callerProtocol(r *http.Request) string {
 //
 // A body that does not parse, or carries no counts, yields all zeros.
 func extractNonStreamingUsage(data []byte, backendID, model, backendType string, m *telemetry.Metrics, ctx context.Context) (counts usageCounts, answered string) {
+	data = trimStart(data)
 	var resp map[string]interface{}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		if backendType != "ollama" {

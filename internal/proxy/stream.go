@@ -492,9 +492,13 @@ func (p *sseParser) usage() usageCounts {
 	return c
 }
 
-// recordFinal records per-request summary metrics once the stream is complete.
-// Called from the interceptedBody onClose callback.
+// recordFinal parses a final line that arrived without a line end, then records
+// per-request summary metrics. Called from the interceptedBody onClose callback.
 func (p *sseParser) recordFinal() {
+	if rest := p.lines.pending(); len(rest) > 0 && !p.aborted {
+		p.handleLine(bytes.TrimRight(rest, "\r"))
+	}
+	p.lines.release()
 	p.loop.close()
 	attrs := telemetry.BackendAttrs(p.backendID, p.model)
 
