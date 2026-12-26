@@ -101,7 +101,8 @@ type Setting struct {
 	Exclusive bool     `json:"exclusive,omitempty"`
 	// Enforced: a document with a value outside Values, Min and Max, or with
 	// a Ref to something that does not exist, does not load. Otherwise it
-	// loads, and does not do what the operator meant.
+	// loads, and does not do what the operator meant. A Ref that only strict
+	// mode refuses is not Enforced; a Rule with StrictOnly covers it.
 	Enforced bool `json:"enforced,omitempty"`
 	// Ref is what the value refers to: one of the Ref constants, or "".
 	Ref string `json:"ref,omitempty"`
@@ -127,6 +128,9 @@ type Rule struct {
 	ID       string   `json:"id"`
 	Settings []string `json:"settings"` // the paths it is about
 	Text     string   `json:"text"`
+	// StrictOnly: only strict mode refuses a document that breaks the rule.
+	// Otherwise it loads with a warning.
+	StrictOnly bool `json:"strict_only,omitempty"`
 }
 
 // CurrentSchema returns the schema of the running build, a fresh copy.

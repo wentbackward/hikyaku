@@ -24,8 +24,10 @@ type ParseOption func(*parseOptions)
 
 type parseOptions struct{ strict bool }
 
-// Strict makes the loader refuse a document with unknown settings
-// (UnknownSettingsError) instead of warning about them.
+// Strict makes the loader refuse what it otherwise only warns about: unknown
+// settings (UnknownSettingsError), a second YAML document
+// (ErrMultipleDocuments), a backend id used twice, and the name of a group or
+// route that does not exist.
 func Strict() ParseOption {
 	return func(o *parseOptions) { o.strict = true }
 }

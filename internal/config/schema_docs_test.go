@@ -108,11 +108,19 @@ Every setting, generated from the code that loads it. How to use them is in
 	}
 	b.WriteString("\n## Rules between settings\n\nThe proxy refuses a configuration that breaks one of these.\n\n")
 	for _, r := range schema.Rules {
-		fmt.Fprintf(&b, "- %s\n", r.Text)
+		if !r.StrictOnly {
+			fmt.Fprintf(&b, "- %s\n", r.Text)
+		}
 	}
 	b.WriteString("\nThe hardened build adds:\n\n")
 	for _, r := range schemaFor(true).Rules {
 		if !slices.ContainsFunc(schema.Rules, func(o Rule) bool { return o.Text == r.Text }) {
+			fmt.Fprintf(&b, "- %s\n", r.Text)
+		}
+	}
+	b.WriteString("\nIt warns when one of these is broken, and refuses the configuration in [strict mode](configuration.md#strict-mode):\n\n")
+	for _, r := range schema.Rules {
+		if r.StrictOnly {
 			fmt.Fprintf(&b, "- %s\n", r.Text)
 		}
 	}

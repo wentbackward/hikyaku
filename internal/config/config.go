@@ -380,6 +380,13 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 	if err := validate(&cfg); err != nil {
 		return nil, err
 	}
+	broken := cfg.brokenReferences()
+	if len(broken) > 0 && o.strict {
+		return nil, errorf("%s", logSafe(strings.Join(broken, "; ")))
+	}
+	for _, line := range broken {
+		cfg.warnings = append(cfg.warnings, line+". A later version will refuse this.")
+	}
 	if unknown != nil {
 		cfg.unknown = unknown.Settings
 		cfg.warnings = append(cfg.warnings, "settings that do not exist are ignored: "+unknown.log)

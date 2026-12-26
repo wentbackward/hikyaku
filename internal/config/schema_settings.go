@@ -295,24 +295,29 @@ var settingInfo = map[reflect.Type]map[string]info{
 // ValidateListenPolicy enforce (TestSchema_RulesAreEnforced).
 func schemaRules(hardened bool) []Rule {
 	rules := []Rule{
-		{"one_default_backend", []string{"backends[].default"}, "At most one backend is the default."},
-		{"unique_model_names", []string{"routes[].virtual_model", "routes[].alias"}, "A name is used once, as a virtual_model or as an alias."},
-		{"one_route_target", []string{"routes[].backend", "routes[].backend_group", "routes[].auto_route"},
-			"A route has backend or backend_group, not both. It may have neither only with auto_route."},
-		{"one_system_prompt_change", []string{"routes[].system_prompt.prepend", "routes[].system_prompt.append", "routes[].system_prompt.replace"},
-			"At most one of prepend, append and replace is set."},
-		{"port_placeholder", []string{"backends[].ports", "backends[].id", "backends[].base_url"},
-			"With ports, id and base_url both contain {port}."},
-		{"line_within_body", []string{"server.max_response_line_mb", "server.max_response_body_mb"},
-			"max_response_line_mb is at most max_response_body_mb."},
-		{"hard_threshold_below_threshold", thresholdPaths(),
-			"hard_threshold is at most threshold, in the values a route ends up with."},
-		{"caller_authorization", []string{"backends[].forward_caller_authorization", "backends[].type", "backends[].api_key", "backends[].base_url",
+		{ID: "one_default_backend", Settings: []string{"backends[].default"}, Text: "At most one backend is the default."},
+		{ID: "unique_model_names", Settings: []string{"routes[].virtual_model", "routes[].alias"}, Text: "A name is used once, as a virtual_model or as an alias."},
+		{ID: "one_route_target", Settings: []string{"routes[].backend", "routes[].backend_group", "routes[].auto_route"},
+			Text: "A route has backend or backend_group, not both. It may have neither only with auto_route."},
+		{ID: "one_system_prompt_change", Settings: []string{"routes[].system_prompt.prepend", "routes[].system_prompt.append", "routes[].system_prompt.replace"},
+			Text: "At most one of prepend, append and replace is set."},
+		{ID: "port_placeholder", Settings: []string{"backends[].ports", "backends[].id", "backends[].base_url"},
+			Text: "With ports, id and base_url both contain {port}."},
+		{ID: "line_within_body", Settings: []string{"server.max_response_line_mb", "server.max_response_body_mb"},
+			Text: "max_response_line_mb is at most max_response_body_mb."},
+		{ID: "hard_threshold_below_threshold", Settings: thresholdPaths(),
+			Text: "hard_threshold is at most threshold, in the values a route ends up with."},
+		{ID: "caller_authorization", Settings: []string{"backends[].forward_caller_authorization", "backends[].type", "backends[].api_key", "backends[].base_url",
 			"backends[].headers", "routes[].headers", "groups.*.affinity.key", "server.api_key"},
-			"A backend with forward_caller_authorization is of type anthropic, has no api_key, and has an https:// base_url (http:// only for this machine). " +
+			Text: "A backend with forward_caller_authorization is of type anthropic, has no api_key, and has an https:// base_url (http:// only for this machine). " +
 				"server.api_key is not set. No headers rule of the backend, or of a route that reaches it, touches a credential header, " +
 				"and affinity.key of its group is not one."},
 	}
+	rules = append(rules,
+		Rule{ID: "unique_backend_ids", Settings: []string{"backends[].id"}, StrictOnly: true,
+			Text: "A backend id is used once. Routes and groups reach only the last backend with an id."},
+		Rule{ID: "known_names", Settings: []string{"backends[].group", "routes[].backend_group", "routes[].auto_route.text", "routes[].auto_route.vision"},
+			StrictOnly: true, Text: "The group of a backend, the backend_group of a route and the routes of auto_route exist."})
 	gateway, metrics := "The gateway needs server.tls.cert and server.tls.key, or allow_plaintext.",
 		"Metrics on an address that other machines can reach need tls.cert and tls.key, or allow_plaintext."
 	if hardened {
@@ -320,13 +325,13 @@ func schemaRules(hardened bool) []Rule {
 			"Metrics on an address that other machines can reach need tls.cert and tls.key."
 	}
 	rules = append(rules,
-		Rule{"gateway_tls", []string{"server.tls.cert", "server.tls.key", "server.allow_plaintext"},
-			gateway + " A program that embeds the proxy can supply the certificate itself."},
-		Rule{"metrics_tls", []string{"telemetry.prometheus.enabled", "telemetry.prometheus.host", "telemetry.prometheus.tls.cert",
-			"telemetry.prometheus.tls.key", "telemetry.prometheus.allow_plaintext"}, metrics})
+		Rule{ID: "gateway_tls", Settings: []string{"server.tls.cert", "server.tls.key", "server.allow_plaintext"},
+			Text: gateway + " A program that embeds the proxy can supply the certificate itself."},
+		Rule{ID: "metrics_tls", Settings: []string{"telemetry.prometheus.enabled", "telemetry.prometheus.host", "telemetry.prometheus.tls.cert",
+			"telemetry.prometheus.tls.key", "telemetry.prometheus.allow_plaintext"}, Text: metrics})
 	if hardened {
-		rules = append(rules, Rule{"hardened_openai_tls", []string{"backends[].base_url", "backends[].type"},
-			"An openai backend has an https:// base_url."})
+		rules = append(rules, Rule{ID: "hardened_openai_tls", Settings: []string{"backends[].base_url", "backends[].type"},
+			Text: "An openai backend has an https:// base_url."})
 	}
 	return rules
 }

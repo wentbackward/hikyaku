@@ -31,3 +31,7 @@ still loads.
   `stale_threshold_seconds` also for `least_loaded` (it was 30). The first read
   uses `scrape_timeout_seconds` and the same address as the later ones, so for a
   `base_url` with a path scraping starts at once, not after the first retry.
+- **New warnings, which will become errors.** A backend `id` that is used more than
+  once, and the name of a group or route that does not exist, are named in the log
+  at the start. A later version will refuse them. `CONFIG_STRICT=true` does so now
+  ([strict mode](configuration.md#strict-mode)).

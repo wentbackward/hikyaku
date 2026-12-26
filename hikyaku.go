@@ -261,9 +261,10 @@ func ConfigSchema() Schema {
 
 // WithStrictSettings makes the loader refuse a document with settings the
 // proxy does not know, at any depth, with an UnknownSettingsError that names
-// each by its path and line. Without it they are ignored; the proxy logs one
-// warning about them on start and on every reload.
-// Anything in a second YAML document, which is never read, is refused too.
+// each by its path and line. It also refuses anything in a second YAML document,
+// which is never read, a backend id used twice, and the name of a group or route
+// that does not exist. Without it the proxy logs a warning about each on start
+// and on every reload.
 func WithStrictSettings() ConfigOption {
 	return config.Strict()
 }

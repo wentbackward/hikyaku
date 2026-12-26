@@ -473,3 +473,8 @@ The hardened build adds:
 - The gateway needs server.tls.cert and server.tls.key. A program that embeds the proxy can supply the certificate itself.
 - Metrics on an address that other machines can reach need tls.cert and tls.key.
 - An openai backend has an https:// base_url.
+
+It warns when one of these is broken, and refuses the configuration in [strict mode](configuration.md#strict-mode):
+
+- A backend id is used once. Routes and groups reach only the last backend with an id.
+- The group of a backend, the backend_group of a route and the routes of auto_route exist.

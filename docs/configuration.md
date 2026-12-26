@@ -12,8 +12,21 @@ each reload: `settings that do not exist are ignored: server.prot (line 3)`. A
 name that is not close to a setting's is shown as its length only, because it
 could be a misplaced secret. Only the first YAML document of the file is read;
 the proxy warns about anything after it. Inside `stream_loop_detection` an unknown setting is an
-error. An embedding program can
-[refuse all of them](#embedding-the-schema-and-strict-settings).
+error.
+
+### Strict mode
+
+Set the environment variable `CONFIG_STRICT=true` to refuse what is otherwise a
+warning, at startup and on each reload:
+
+- a setting that does not exist, and anything after the first YAML document;
+- a backend `id` that is used more than once (routes and groups reach only the last one);
+- the name of a group or route that does not exist, in a backend's `group`, or in
+  a route's `backend_group` or `auto_route`. Later versions will refuse these two
+  without strict mode too.
+
+A value that is no boolean stops the start. For an embedding program there is
+[an option](#embedding-the-schema-and-strict-settings).
 
 ## Server
 
@@ -962,10 +975,10 @@ Per-backend `max_concurrency` limits belong to the config that set them: a reque
 `hikyaku.ConfigSchema()` returns the description of every setting of this build, from which the [configuration reference](configuration-reference.md) is made: per setting its path, type, description, default, limits, allowed values, whether it is required, a secret or a reference to something else in the config, and whether a reload applies it. It marshals to JSON, for a program that shows a form or checks an edit. Three points for such a program:
 
 - `Enforced` says whether the loader refuses a value outside `Values`, `Min`, `Max` or `Ref`. Where it is false, the setting's description says what such a value does.
-- `Rules` holds the rules between settings as text, each with the settings it is about. Only `ParseConfig` (and `ValidateListenPolicy`, for the listeners) checks them: a value the schema allows can still be refused.
+- `Rules` holds the rules between settings as text, each with the settings it is about. Only `ParseConfig` (and `ValidateListenPolicy`, for the listeners) checks them: a value the schema allows can still be refused. A rule with `StrictOnly` is a warning outside strict mode.
 - `Version` changes when anything in the schema does. `Hardened` names the build, and `Setting.Hardened` says what differs there.
 
-`hikyaku.LoadConfig`, `ParseConfig` and `ParseConfigWithLookup` take `hikyaku.WithStrictSettings()`: a config with a setting that does not exist is then refused with a `*hikyaku.UnknownSettingsError`, whose `Settings` lists the path and line of each one. So is a config with something in a second YAML document. Without it the config loads, and `Config.UnknownSettings()` returns the same list. Log the error through `hikyaku.SafeErr`: a misplaced secret could be one of the names.
+`hikyaku.LoadConfig`, `ParseConfig` and `ParseConfigWithLookup` take `hikyaku.WithStrictSettings()`: a config with a setting that does not exist is then refused with a `*hikyaku.UnknownSettingsError`, whose `Settings` lists the path and line of each one. It refuses everything that [strict mode](#strict-mode) does. Without it the config loads, and `Config.UnknownSettings()` returns the same list. Log the error through `hikyaku.SafeErr`: a misplaced secret could be one of the names.
 
 ### Embedding: checked reloads and generation admission
 

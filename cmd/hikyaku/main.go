@@ -37,7 +37,11 @@ func main() {
 	// otherwise). Done early so protections cover the whole process lifetime.
 	applyProcessHardening()
 
-	cfg, err := config.Load(cfgPath)
+	loadOpts, err := loadOptions(os.Getenv("CONFIG_STRICT"))
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	cfg, err := config.Load(cfgPath, loadOpts...)
 	if err != nil {
 		logger.BodyErr("config, detail", err)
 		log.Fatalf("config: %s", configError(err))
@@ -135,7 +139,7 @@ func main() {
 
 	go onSignal(hup, "reload", metrics.PanicRecovered, func() {
 		log.Println("[hikyaku] SIGHUP received — reloading config")
-		newCfg, err := config.Load(cfgPath)
+		newCfg, err := config.Load(cfgPath, loadOpts...)
 		switch {
 		case err != nil:
 			log.Printf("[hikyaku] config reload failed: %s (keeping old config)", configError(err))

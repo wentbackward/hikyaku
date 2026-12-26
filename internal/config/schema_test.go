@@ -388,6 +388,8 @@ var ruleBreakers = map[string][]map[string]any{
 	"unique_model_names":       {{"routes[].alias": "m"}, {"routes": []any{map[string]any{"virtual_model": "m", "backend": "b"}, map[string]any{"virtual_model": "m", "backend": "b"}}}},
 	"one_route_target":         {{"routes[].backend_group": "g"}, {"routes[].backend": nil}},
 	"one_system_prompt_change": {{"routes[].system_prompt.prepend": "a", "routes[].system_prompt.append": "b"}},
+	"unique_backend_ids":       {{"backends": []any{map[string]any{"id": "b", "type": "openai", "base_url": "https://h", "group": "g"}, map[string]any{"id": "b", "type": "openai", "base_url": "https://i"}}}},
+	"known_names":              {{"backends[].group": "x"}, {"routes[].backend": nil, "routes[].backend_group": "x"}, {"routes[].auto_route.text": "x", "routes[].auto_route.vision": "m"}},
 	"port_placeholder":         {{"backends[].ports": 4000}, {"backends[].ports": 4000, "backends[].id": "b{port}"}},
 	"line_within_body":         {{"server.max_response_body_mb": 4, "server.max_response_line_mb": 5}},
 	"hard_threshold_below_threshold": {
@@ -411,7 +413,7 @@ var ruleBreakers = map[string][]map[string]any{
 // Every rule the schema states is one that the loader or the listen policy
 // refuses to break, and names only settings that exist.
 func TestSchema_RulesAreEnforced(t *testing.T) {
-	refused := func(sets map[string]any) error {
+	refused := func(sets map[string]any, opts ...ParseOption) error {
 		doc := map[string]any{}
 		if err := yaml.Unmarshal([]byte(docWith(t, "server.tls.cert", "/c")), &doc); err != nil {
 			t.Fatal(err)
@@ -424,7 +426,7 @@ func TestSchema_RulesAreEnforced(t *testing.T) {
 			setIn(doc, p, v)
 		}
 		raw, _ := yaml.Marshal(doc)
-		c, err := Parse(raw)
+		c, err := Parse(raw, opts...)
 		if err != nil {
 			return err
 		}
@@ -440,8 +442,11 @@ func TestSchema_RulesAreEnforced(t *testing.T) {
 			t.Errorf("rule %s has no document here that breaks it", r.ID)
 		}
 		for _, sets := range ruleBreakers[r.ID] {
-			if refused(sets) == nil {
+			if refused(sets, Strict()) == nil {
 				t.Errorf("rule %s is not enforced: %v is accepted", r.ID, sets)
+			}
+			if got := refused(sets); (got == nil) != r.StrictOnly {
+				t.Errorf("rule %s: strict_only is %v; without strict mode: %v", r.ID, r.StrictOnly, got)
 			}
 		}
 		for _, p := range r.Settings {

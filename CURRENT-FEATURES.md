@@ -63,7 +63,7 @@
 
 ## Operations
 - **Hot reload** — SIGHUP updates config, log level, probes without restart; a config that changes a restart-only field (listen address, TLS files, metrics listener, journal) is refused as a whole and the running config kept ([details](docs/configuration.md#reloading-the-config))
-- **Unknown settings are reported** — a setting that does not exist is named with its line in a warning; an embedder can refuse such a config ([details](docs/configuration.md#embedding-the-schema-and-strict-settings))
+- **Unknown settings are reported** — a setting that does not exist is named with its line in a warning; `CONFIG_STRICT=true` refuses such a config, and one with a backend id used twice or an unknown group or route ([strict mode](docs/configuration.md#strict-mode))
 - **Config schema** — a machine-readable description of every setting, for embedders; the [configuration reference](docs/configuration-reference.md) is generated from it
 - **Per-backend concurrency limits** — semaphore-based, config-driven
 - **Per-backend timeouts** — independent timeout per backend

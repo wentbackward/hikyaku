@@ -31,6 +31,7 @@ services:
       VLLM_API_KEY: ${VLLM_API_KEY:-}
       HF_TOKEN: ${HF_TOKEN:-}
       LOG_LEVEL: ${LOG_LEVEL:-0}
+      # CONFIG_STRICT: "true"   # refuse a config with unknown settings or names
     dns:
       - 100.100.100.100   # Tailscale MagicDNS
       - 8.8.8.8
