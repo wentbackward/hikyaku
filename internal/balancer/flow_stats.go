@@ -3,6 +3,8 @@ package balancer
 import (
 	"sync"
 	"time"
+
+	"github.com/wentbackward/hikyaku/internal/config"
 )
 
 // flowSlots is the number of parts a window is counted in: what happened leaves
@@ -26,7 +28,7 @@ type flowCounts struct {
 
 // NewFlowStats creates a new FlowStats tracker with the given window duration.
 func NewFlowStats(windowSeconds int) *FlowStats {
-	return &FlowStats{slot: seconds(max(windowSeconds, 1)) / flowSlots}
+	return &FlowStats{slot: config.Seconds(max(windowSeconds, 1)) / flowSlots}
 }
 
 // Dispatch records that a request was sent to this backend.

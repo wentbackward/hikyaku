@@ -1,4 +1,4 @@
-package balancer
+package config
 
 import "time"
 
@@ -6,7 +6,7 @@ import "time"
 // time.Duration into a negative one.
 const maxSeconds = 100 * 365 * 24 * 3600
 
-// seconds returns n seconds, n being a number from the configuration.
-func seconds(n int) time.Duration {
+// Seconds returns n seconds, n being a number from the configuration.
+func Seconds(n int) time.Duration {
 	return time.Duration(min(int64(n), maxSeconds)) * time.Second
 }

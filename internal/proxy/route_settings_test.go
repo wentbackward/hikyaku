@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // routeSettingCases are routes whose defaults, clamp or inject hold maps and
@@ -179,5 +180,26 @@ func TestRouteSettings_ConcurrentRequests(t *testing.T) {
 			}
 			wg.Wait()
 		})
+	}
+}
+
+// A timeout_seconds too large for a time.Duration means no timeout: it came out
+// negative and ended the answer at the first pause.
+func TestHugeTimeoutSeconds(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer backend.Close()
+	s := newLoginServer(t, `
+server: {allow_plaintext: true, transport: {idle_conn_timeout: 9223372036854775807}}
+backends: [{id: be, type: openai, base_url: "`+backend.URL+`", timeout_seconds: 9999999999}]
+routes: [{virtual_model: m, backend: be}]
+`)
+	rec := serveLogin(s, "/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":"hi"}]}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Errorf("status %d: %s", rec.Code, rec.Body)
 	}
 }

@@ -573,7 +573,7 @@ func New(version, buildMode string, cfg *config.Config, metrics *telemetry.Metri
 			MaxIdleConns:        tc.MaxIdleConns,
 			MaxIdleConnsPerHost: tc.MaxIdleConnsPerHost,
 			MaxConnsPerHost:     0, // unlimited active — semaphore handles backpressure
-			IdleConnTimeout:     time.Duration(tc.IdleConnTimeout) * time.Second,
+			IdleConnTimeout:     config.Seconds(tc.IdleConnTimeout),
 			TLSHandshakeTimeout: 10 * time.Second,
 			TLSClientConfig:     sectls.ClientConfig(cfg.MinTLS()),
 		},
@@ -1203,6 +1203,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 				delete(body, "max_completion_tokens")
 			}
 		}
+		clampThinking(body, res.Route.Clamp, backend.Type, ollamaKeys)
 	}
 
 	held.pick(backend.ID, realModel)
@@ -2009,7 +2010,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 		// Wrap with idle timeout if configured — cancels if no bytes
 		// flow for timeout_seconds. Applied before any other wrappers.
 		if timeoutSec > 0 {
-			resp.Body = newIdleTimeoutBody(resp.Body, time.Duration(timeoutSec)*time.Second)
+			resp.Body = newIdleTimeoutBody(resp.Body, config.Seconds(timeoutSec))
 		}
 
 		// Everything below reads the body as plain bytes. A coding that
@@ -2321,6 +2322,42 @@ func translateParams(body map[string]interface{}, backend *config.Backend, isStr
 				body["temperature"] = 1.0
 			}
 		}
+	}
+}
+
+// clampThinking makes a clamp of enable_thinking hold against the other names a
+// caller can say it under; translateParams does the rest. What the caller sent
+// stays when it agrees with the clamp, or when the route clamps that name too.
+//
+// Nothing is sent in place of a caller's "thinking" on the anthropic lane: some
+// models refuse {type: disabled}, so without the parameter the model's default
+// applies.
+func clampThinking(body, clamp map[string]interface{}, backendType string, ollamaKeys map[string]struct{}) {
+	think, ok := clamp["enable_thinking"].(bool)
+	if !ok {
+		return
+	}
+	if _, own := clamp["chat_template_kwargs"]; !own {
+		if kwargs, ok := body["chat_template_kwargs"].(map[string]interface{}); ok {
+			delete(kwargs, "enable_thinking")
+		}
+	}
+	if sent, ok := body["thinking"]; ok {
+		thinking, _ := sent.(map[string]interface{})
+		off := thinking["type"] == "disabled" || thinking["type"] == "between_tools"
+		if _, own := clamp["thinking"]; !own && off == think {
+			delete(body, "thinking")
+		}
+	}
+	if _, own := clamp["think"]; backendType != "ollama" || own {
+		return
+	}
+	// Ollama's own parameter: a boolean or a level, next to "options".
+	delete(ollamaKeys, "think")
+	if !think {
+		body["think"] = false
+	} else if body["think"] == false || body["think"] == nil {
+		delete(body, "think") // a model that can think does so by default, and another refuses true
 	}
 }
 

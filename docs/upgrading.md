@@ -3,6 +3,17 @@
 What changes for a configuration that already loads. Every old configuration
 still loads.
 
+## Unreleased
+
+- **A `clamp` of `enable_thinking` holds under every name.** A caller's `thinking`
+  (on all backends) or `think` (Ollama) that contradicts the clamp is removed; it
+  was sent on. For Ollama, `clamp: {enable_thinking: false}` now sends
+  `think: false`. On an `anthropic` backend the
+  [model's default](configuration.md#enable_thinking-translation) then applies.
+- **A very long `timeout_seconds` means what it says.** A number of seconds too
+  large for the proxy (about 292 years) became a negative time, which ended
+  answers at once.
+
 ## After v0.5.13
 
 - **`server.min_tls_version` now works in the default build too.** Only the

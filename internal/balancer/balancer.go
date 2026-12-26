@@ -169,11 +169,11 @@ func New(cfg *config.Config, opts ...Option) *Balancer {
 		log.Printf("[lb] group %-20s strategy=%-20s backends=[%s]", name, grpCfg.Strategy, strings.Join(backendIDs(cfg.GroupBackends(name)), ", "))
 
 		var selector Selector
-		staleThresh := seconds(grpCfg.GetStaleThreshold())
+		staleThresh := config.Seconds(grpCfg.GetStaleThreshold())
 		if grpCfg.Strategy == "sticky_least_loaded" {
 			selector = NewStickyLeastLoaded(
 				NewInMemoryStore(
-					seconds(grpCfg.Affinity.TTLSeconds),
+					config.Seconds(grpCfg.Affinity.TTLSeconds),
 					grpCfg.Affinity.MaxEntries,
 				),
 				grpCfg.Overload.MaxConcurrency,
@@ -337,7 +337,7 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 
 		if scrapeCfg != nil {
 			scrapeURL := resolveProbeURL(info.url, scrapeCfg.GetScrapePath())
-			timeout := seconds(cfg.GetMetricsConfig(scrapeCfg).ScrapeTimeoutSeconds)
+			timeout := config.Seconds(cfg.GetMetricsConfig(scrapeCfg).ScrapeTimeoutSeconds)
 			body, err := b.hc.scrapeMetrics(scrapeURL, timeout)
 
 			if err == nil && len(body) > 0 {
@@ -345,9 +345,9 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 					id:             info.id,
 					url:            info.url,
 					path:           scrapeCfg.GetScrapePath(),
-					interval:       seconds(scrapeCfg.GetScrapeInterval()),
+					interval:       config.Seconds(scrapeCfg.GetScrapeInterval()),
 					timeout:        timeout,
-					staleThreshold: seconds(scrapeCfg.GetStaleThreshold()),
+					staleThreshold: config.Seconds(scrapeCfg.GetStaleThreshold()),
 					retryDelaySec:  recovery.RetryDelaySec,
 				}
 				b.monitor(job.interval, func() { b.runScrapeAndHealth(job) })
@@ -363,8 +363,8 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 				id:            info.id,
 				url:           info.url,
 				path:          healthCfg.HealthCheck.Path,
-				interval:      seconds(healthCfg.HealthCheck.IntervalSeconds),
-				timeout:       seconds(healthCfg.HealthCheck.TimeoutSeconds),
+				interval:      config.Seconds(healthCfg.HealthCheck.IntervalSeconds),
+				timeout:       config.Seconds(healthCfg.HealthCheck.TimeoutSeconds),
 				retryDelaySec: recovery.RetryDelaySec,
 			}
 			if job.interval <= 0 {
@@ -378,14 +378,14 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 			if scrapeCfg != nil {
 				metrics := cfg.GetMetricsConfig(scrapeCfg)
 				job.startupRetries = metrics.StartupRetries
-				job.startupBackoff = seconds(metrics.StartupBackoffSec)
+				job.startupBackoff = config.Seconds(metrics.StartupBackoffSec)
 				job.metricsPath = scrapeCfg.GetScrapePath()
-				job.scrapeInterval = seconds(scrapeCfg.GetScrapeInterval())
-				job.metricsInterval = seconds(metrics.RetryIntervalSec)
+				job.scrapeInterval = config.Seconds(scrapeCfg.GetScrapeInterval())
+				job.metricsInterval = config.Seconds(metrics.RetryIntervalSec)
 				if job.metricsInterval <= 0 {
 					job.metricsInterval = 120 * time.Second
 				}
-				job.metricsTimeout = seconds(metrics.ScrapeTimeoutSeconds)
+				job.metricsTimeout = config.Seconds(metrics.ScrapeTimeoutSeconds)
 				if job.metricsTimeout <= 0 {
 					job.metricsTimeout = 3 * time.Second
 				}
@@ -436,7 +436,7 @@ func (b *Balancer) startAliveChecks(cfg *config.Config) {
 		job := &aliveJob{
 			id:             info.id,
 			url:            info.url,
-			interval:       seconds(aliveCfg.IntervalSeconds),
+			interval:       config.Seconds(aliveCfg.IntervalSeconds),
 			unhealthyAfter: aliveCfg.UnhealthyAfter,
 			probes:         aliveCfg.Probes,
 			retryDelaySec:  recovery.RetryDelaySec,
@@ -814,7 +814,7 @@ func (b *Balancer) startPassiveRecovery(cfg *config.Config) {
 		if cooldownSec <= 0 {
 			cooldownSec = 10
 		}
-		cooldown := seconds(cooldownSec)
+		cooldown := config.Seconds(cooldownSec)
 		b.monitor(cooldown, func() { b.passiveRecoveryLoop(info.id, cooldown) })
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wentbackward/hikyaku/internal/config"
 )
 
 // BackendState tracks runtime state for one backend in a group.
@@ -100,7 +102,7 @@ func (b *BackendState) recover(rampUpSeconds int) {
 	}
 	b.Healthy = true
 	b.RampingUp = rampUpSeconds > 0
-	b.RampUpEnd = time.Now().Add(seconds(rampUpSeconds))
+	b.RampUpEnd = time.Now().Add(config.Seconds(rampUpSeconds))
 }
 
 // RecordFailure increments the failure counter and marks unhealthy
@@ -128,7 +130,7 @@ func (b *BackendState) RecordDispatchFailure(cooldownSeconds int) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.RecentFailureUntil = time.Now().Add(seconds(cooldownSeconds))
+	b.RecentFailureUntil = time.Now().Add(config.Seconds(cooldownSeconds))
 }
 
 // IsFailing returns true if the backend is in a recent-failure cooldown window.
@@ -175,7 +177,7 @@ func (b *BackendState) ShouldRetry(retryDelaySec int) bool {
 	if retryDelaySec <= 0 {
 		return true
 	}
-	return time.Since(b.UnhealthySince) >= seconds(retryDelaySec)
+	return time.Since(b.UnhealthySince) >= config.Seconds(retryDelaySec)
 }
 
 // UpdateMetrics stores freshly scraped metrics for this backend.
