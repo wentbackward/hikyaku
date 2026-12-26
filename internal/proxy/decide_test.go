@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,6 +185,32 @@ func TestDecide_NamesTheRouteAndTheTarget(t *testing.T) {
 	if d, err := decide(&config.Config{Server: config.ServerConfig{PassthroughUnrouted: true}}, router.New(&config.Config{}), proxyOpts{},
 		httptest.NewRequest(http.MethodPost, "/v1/messages", http.NoBody), map[string]interface{}{"model": "x"}); !errors.Is(err, ErrNoBackend) {
 		t.Errorf("no backend: %+v, %v", d, err)
+	}
+}
+
+// With passthrough_unrouted the model name is the caller's text: one caller
+// could make a time series for every request.
+func TestUnroutedModel_IsNoMetricLabel(t *testing.T) {
+	const name = "secret-words"
+	for _, stream := range []bool{false, true} {
+		up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"usage":{"input_tokens":3,"output_tokens":5}}`)
+		})
+		s, events, metrics := newDecideServer(t, up.URL, "anthropic", ", passthrough_unrouted: true", `
+  - {virtual_model: plain, backend: be}`)
+		serveLogin(s, "/v1/messages", fmt.Sprintf(`{"model":%q,"stream":%v,"messages":[]}`, name, stream), nil)
+		if len(*events) != 1 || (*events)[0].RealModel != name {
+			t.Errorf("stream=%v: usage events: %+v", stream, *events)
+		}
+		for _, counter := range []string{"llm_requests_total", "llm_completion_tokens_total"} {
+			if metrics.counter(t, counter, map[string]string{"model": "(unrouted)"}) == 0 {
+				t.Errorf("stream=%v: %s has no model (unrouted)", stream, counter)
+			}
+		}
+		if all, _ := json.Marshal(metrics.metrics.collect(t)); bytes.Contains(all, []byte(name)) {
+			t.Errorf("stream=%v: the caller's model name is in the metrics", stream)
+		}
 	}
 }
 

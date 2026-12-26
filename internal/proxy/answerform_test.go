@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +41,7 @@ func TestAnswerForm_IsMeteredWhateverWasAsked(t *testing.T) {
 
 		for _, answer := range []struct {
 			name, contentType, body string
-			streamed                bool
+			streamed                bool // for Ollama one object in one line is a stream of one line
 		}{
 			{"stream", lane.streamType, lane.stream, true},
 			{"stream with parameters", strings.ToUpper(lane.streamType) + "; charset=utf-8", lane.stream, true},
@@ -51,13 +52,25 @@ func TestAnswerForm_IsMeteredWhateverWasAsked(t *testing.T) {
 			{"object without a label", "", lane.object, false},
 			{"indented object", "application/json", pretty.String(), false},
 			{"object after white space", "application/json", "\n\n \n" + pretty.String(), false},
+			{"object labeled as a stream", lane.streamType, lane.object, lane.typ == "ollama"},
+			{"indented object labeled as a stream", lane.streamType, pretty.String(), false},
+			{"indented object labeled as a stream after white space", lane.streamType, "\r\n \n" + pretty.String(), false},
+			{"stream after much white space", "application/json", strings.Repeat("\n", 9000) + lane.stream, true},
+			{"object after much white space", "application/json", strings.Repeat("\n", 9000) + pretty.String(), false},
 		} {
-			for _, asked := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s %s asked=%v", lane.typ, answer.name, asked), func(t *testing.T) {
+			for _, how := range []struct{ asked, gzip bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
+				t.Run(fmt.Sprintf("%s %s asked=%v gzip=%v", lane.typ, answer.name, how.asked, how.gzip), func(t *testing.T) {
 					up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
 						w.Header()["Content-Type"] = nil // no guess by net/http
 						if answer.contentType != "" {
 							w.Header().Set("Content-Type", answer.contentType)
+						}
+						if how.gzip {
+							w.Header().Set("Content-Encoding", "gzip")
+							zip := gzip.NewWriter(w)
+							_, _ = io.WriteString(zip, answer.body)
+							_ = zip.Close()
+							return
 						}
 						// In small pieces: the form shows only after some reads.
 						for _, b := range []byte(answer.body[:min(8, len(answer.body))]) {
@@ -68,7 +81,7 @@ func TestAnswerForm_IsMeteredWhateverWasAsked(t *testing.T) {
 					})
 					s, events, metrics := newDecideServer(t, up.URL, lane.typ, "", `
   - {virtual_model: m, backend: be}`)
-					rec := serveLogin(s, lane.path, fmt.Sprintf(`{"model":"m","messages":[],"stream":%v}`, asked), nil)
+					rec := serveLogin(s, lane.path, fmt.Sprintf(`{"model":"m","messages":[],"stream":%v}`, how.asked), nil)
 					if rec.Code != http.StatusOK || rec.Body.String() != answer.body {
 						t.Fatalf("the caller got %d %q", rec.Code, rec.Body)
 					}
@@ -149,26 +162,81 @@ func TestAnswerForm_UnaskedStreamIsWatchedForLoops(t *testing.T) {
 	}
 }
 
-// An answer that breaks before its form shows is an upstream error, not a wait.
-func TestAnswerForm_BrokenBeforeItsFormShows(t *testing.T) {
-	up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "100")
-		_, _ = io.WriteString(w, "\n")
-	})
-	s, events, _ := newDecideServer(t, up.URL, "openai", "", `
+// The headers of an answer to a request for a stream do not wait for its first
+// byte, whatever its label: a model can take minutes to send it.
+func TestAnswerForm_HeadersOfAnAskedStreamAreNotHeldBack(t *testing.T) {
+	for _, lane := range twoFormLanes {
+		for _, label := range []string{lane.streamType, "application/json"} {
+			t.Run(lane.typ+" "+label, func(t *testing.T) {
+				release := make(chan struct{})
+				up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", label)
+					w.(http.Flusher).Flush()
+					<-release
+				})
+				s, _, _ := newDecideServer(t, up.URL, lane.typ, "", `
   - {virtual_model: m, backend: be}`)
-	rec := serveLogin(s, "/v1/chat/completions", `{"model":"m","messages":[]}`, nil)
-	if rec.Code != http.StatusBadGateway {
-		t.Errorf("status %d: %s", rec.Code, rec.Body)
+				mux := http.NewServeMux()
+				s.RegisterRoutes(mux)
+				front := httptest.NewServer(mux)
+				defer front.Close()
+				defer close(release)
+
+				client := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Second}}
+				resp, err := client.Post(front.URL+lane.path, "application/json", strings.NewReader(`{"model":"m","messages":[],"stream":true}`))
+				if err != nil {
+					t.Fatalf("no headers while the backend had sent no body: %v", err)
+				}
+				_ = resp.Body.Close()
+			})
+		}
 	}
-	func() {
-		// With a stream the 200 is out already: the connection is aborted.
-		defer func() { _ = recover() }()
-		serveLogin(s, "/v1/chat/completions", `{"model":"m","messages":[],"stream":true}`, nil)
-	}()
-	if n := len(*events); n != 1 || (*events)[0].EndReason != EndUpstreamError {
-		t.Errorf("usage: %+v", *events)
+}
+
+// An answer that breaks off is an upstream error. When a stream was asked for,
+// the 200 is out already, and there is one usage event, whatever came.
+func TestAnswerForm_BrokenOff(t *testing.T) {
+	for _, lane := range twoFormLanes {
+		for _, start := range []string{"\n", "{", "{\n", "{\n  \"model\": \"named\","} {
+			t.Run(fmt.Sprintf("%s %q", lane.typ, start), func(t *testing.T) {
+				up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Content-Length", "100")
+					_, _ = io.WriteString(w, start)
+				})
+				s, events, _ := newDecideServer(t, up.URL, lane.typ, "", `
+  - {virtual_model: m, backend: be}`)
+				rec := serveLogin(s, lane.path, `{"model":"m","messages":[],"stream":false}`, nil)
+				if rec.Code != http.StatusBadGateway {
+					t.Errorf("status %d: %s", rec.Code, rec.Body)
+				}
+				*events = nil
+				func() {
+					defer func() { _ = recover() }() // the connection is aborted
+					serveLogin(s, lane.path, `{"model":"m","messages":[],"stream":true}`, nil)
+				}()
+				if n := len(*events); n != 1 || (*events)[0].EndReason != EndUpstreamError || (*events)[0].Status != http.StatusOK {
+					t.Errorf("usage: %+v", *events)
+				}
+			})
+		}
+	}
+}
+
+// The cap on one line of a stream is none on an object that comes instead.
+func TestAnswerForm_ObjectIsUnderTheBodyCap(t *testing.T) {
+	for _, lane := range twoFormLanes[:2] {
+		body := `{"pad":"` + strings.Repeat("x", 2<<20) + `",` + lane.object[1:]
+		up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", lane.streamType)
+			_, _ = io.WriteString(w, body)
+		})
+		s, events, _ := newDecideServer(t, up.URL, lane.typ, ", max_response_line_mb: 1", `
+  - {virtual_model: m, backend: be}`)
+		rec := serveLogin(s, lane.path, `{"model":"m","messages":[],"stream":true}`, nil)
+		if rec.Body.String() != body || len(*events) != 1 || (*events)[0].CompletionTokens != 5 {
+			t.Errorf("%s: %d bytes of %d, usage %+v", lane.typ, rec.Body.Len(), len(body), *events)
+		}
 	}
 }
 

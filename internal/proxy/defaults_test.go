@@ -133,11 +133,13 @@ func TestThinkingBudget(t *testing.T) {
 
 		// Too small to think: the default gives way, what somebody insists on
 		// is not dropped in silence.
-		"too small, default":       {"defaults: {enable_thinking: true}", `"max_tokens":2047`, nil},
-		"cache warming, default":   {"defaults: {enable_thinking: true}", `"max_tokens":0`, nil},
-		"too small, clamp":         {"clamp: {enable_thinking: true}", `"max_tokens":2047`, refused},
-		"too small, caller asks":   {"defaults: {enable_thinking: true}", `"max_tokens":2047,"enable_thinking":true`, refused},
-		"too small, adaptive form": {"thinking_form: adaptive, clamp: {enable_thinking: true}", `"max_tokens":1`, adaptive},
+		"too small, default":                {"defaults: {enable_thinking: true}", `"max_tokens":2047`, nil},
+		"cache warming, default":            {"defaults: {enable_thinking: true}", `"max_tokens":0`, nil},
+		"too small, clamp":                  {"clamp: {enable_thinking: true}", `"max_tokens":2047`, refused},
+		"too small, inject":                 {"inject: {enable_thinking: true}", `"max_tokens":100`, refused},
+		"too small, inject over the caller": {"inject: {enable_thinking: true}", `"max_tokens":100,"enable_thinking":false`, refused},
+		"too small, caller asks":            {"defaults: {enable_thinking: true}", `"max_tokens":2047,"enable_thinking":true`, refused},
+		"too small, adaptive form":          {"thinking_form: adaptive, clamp: {enable_thinking: true}", `"max_tokens":1`, adaptive},
 
 		// A clamp against a caller who thinks.
 		"default, caller's budget":             {"defaults: {enable_thinking: true, thinking_budget: 2000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(20000)},
@@ -150,6 +152,9 @@ func TestThinkingBudget(t *testing.T) {
 		"clamp of the budget, caller's larger": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
 		"clamp of the budget, a huge one":      {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":1e300}`, budget(3000)},
 		"clamp of the budget, no number":       {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":"20000"}`, budget(3000)},
+		"clamp of the budget, no type":         {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"budget_tokens":20000}`, map[string]any{"budget_tokens": 3000.0}},
+		"clamp of the budget, unknown type":    {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"new","budget_tokens":20000}`, map[string]any{"type": "new", "budget_tokens": 3000.0}},
+		"clamp of the budget, caller disabled": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"disabled"}`, map[string]any{"type": "disabled"}},
 		"clamp of the budget, caller's lower":  {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":2000}`, budget(2000)},
 		"clamp of the budget, caller adaptive": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"adaptive"}`, adaptive},
 		"clamp of the budget, caller without":  {"clamp: {thinking_budget: 3000}", `"max_tokens":32000`, nil},
