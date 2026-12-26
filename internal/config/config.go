@@ -951,10 +951,16 @@ type DefenderConfig struct {
 	// LoopDetection is the removed request-repeat defender. The key is still
 	// accepted (any shape) so existing configs load; it is ignored and
 	// reported once through Config.Deprecations.
-	LoopDetection        *yaml.Node                  `yaml:"loop_detection"`
+	LoopDetection        *ignoredValue               `yaml:"loop_detection"`
 	ZeroContentDetection *ZeroContentDetectionConfig `yaml:"zero_content_detection"`
 	StreamLoopDetection  *StreamLoopDetectionConfig  `yaml:"stream_loop_detection"`
 }
+
+// ignoredValue is a setting that is accepted whatever its value, and not used.
+// Decoding into a yaml.Node would do for a block only.
+type ignoredValue struct{}
+
+func (*ignoredValue) UnmarshalYAML(*yaml.Node) error { return nil }
 
 // ZeroContentDetectionConfig configures the zero-content detector.
 type ZeroContentDetectionConfig struct {
@@ -966,7 +972,7 @@ type ZeroContentDetectionConfig struct {
 
 // RouteDefenderConfig allows per-route override of defender settings.
 type RouteDefenderConfig struct {
-	LoopDetection        *yaml.Node                  `yaml:"loop_detection"` // removed; accepted and ignored (see DefenderConfig)
+	LoopDetection        *ignoredValue               `yaml:"loop_detection"` // removed; accepted and ignored (see DefenderConfig)
 	ZeroContentDetection *ZeroContentDetectionConfig `yaml:"zero_content_detection"`
 	StreamLoopDetection  *StreamLoopDetectionConfig  `yaml:"stream_loop_detection"`
 }

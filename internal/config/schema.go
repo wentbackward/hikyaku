@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/wentbackward/hikyaku/internal/capture"
 	"github.com/wentbackward/hikyaku/internal/logger"
 )
@@ -179,7 +177,7 @@ func (w *schemaWalk) object(path string, typ reflect.Type, defaults reflect.Valu
 }
 
 func (w *schemaWalk) setting(path string, typ reflect.Type, def reflect.Value, i info, in blockInfo) {
-	pointer := typ.Kind() == reflect.Pointer && typ != yamlNodePtr
+	pointer := typ.Kind() == reflect.Pointer && typ != ignoredPtr
 	if pointer {
 		typ = typ.Elem()
 		if def.IsValid() {
@@ -277,8 +275,8 @@ func defaultValue(v reflect.Value, typ SettingType) any {
 }
 
 var (
-	yamlNodeType = reflect.TypeOf(yaml.Node{})
-	yamlNodePtr  = reflect.TypeOf((*yaml.Node)(nil))
+	ignoredType = reflect.TypeOf(ignoredValue{})
+	ignoredPtr  = reflect.TypeOf((*ignoredValue)(nil))
 )
 
 func settingType(typ reflect.Type) SettingType {
@@ -298,7 +296,7 @@ func settingType(typ reflect.Type) SettingType {
 	case reflect.Bool:
 		return TypeBoolean
 	}
-	return TypeAny // interface{}, *yaml.Node
+	return TypeAny // interface{}, *ignoredValue
 }
 
 // yamlField is one setting of a config struct.

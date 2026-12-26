@@ -186,7 +186,7 @@ func (w *unknownWalk) value(n *yaml.Node, typ reflect.Type, at place) {
 	if typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
-	if n == nil || typ == yamlNodeType || w.seen[visit{n, typ}] {
+	if n == nil || typ == ignoredType || w.seen[visit{n, typ}] {
 		return
 	}
 	w.seen[visit{n, typ}] = true

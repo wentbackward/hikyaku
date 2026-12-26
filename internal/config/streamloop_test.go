@@ -308,6 +308,16 @@ routes:
 	}
 }
 
+// Any value loads, as the schema says, not only a block.
+func TestLoopDetection_AnyValueLoads(t *testing.T) {
+	for _, value := range []string{"true", "off", "3", `"x"`, "[a, 1]", "{a: {b: 1}, a: 2}"} {
+		cfg := mustLoadSL(t, "defenders: {loop_detection: "+value+"}\n")
+		if dep := cfg.Deprecations(); len(dep) != 1 {
+			t.Errorf("%s: deprecations %q", value, dep)
+		}
+	}
+}
+
 func TestLoopDetection_NoKeyNoDeprecation(t *testing.T) {
 	if dep := mustLoadSL(t, "").Deprecations(); len(dep) != 0 {
 		t.Errorf("unexpected deprecations: %q", dep)
