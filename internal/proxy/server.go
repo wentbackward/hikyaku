@@ -984,22 +984,26 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		ContextLength int `json:"context_length,omitempty"`
 	}
 	var data []modelEntry
+	listed := make(map[string]bool, len(cfg.Routes))
 	for i := range cfg.Routes {
 		route := &cfg.Routes[i]
 		if route.AutoRoute != nil {
 			continue // skip auto-route entries; they resolve to real routes
 		}
 		for _, name := range route.ModelNames() {
-			if other, _ := cfg.Route(name); other != route {
-				continue // an example that has a route of its own, listed there
+			if listed[name] {
+				continue
 			}
+			listed[name] = true
+			// Another route can serve a family's example.
+			serving, _ := cfg.Route(name)
 			data = append(data, modelEntry{
 				ID:      name,
 				Object:  "model",
 				Created: 0,
 				OwnedBy: "hikyaku",
 
-				ContextLength: route.ContextLength,
+				ContextLength: serving.ContextLength,
 			})
 		}
 	}
@@ -2291,6 +2295,10 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 // translateParams handles backend-specific parameter translation in-place.
 func translateParams(body map[string]interface{}, backend *config.Backend, isStreaming bool) {
 	// Inject include_usage for OpenAI streaming so token counts arrive.
+	// Without a stream, which a route can turn off, OpenAI refuses the options.
+	if backend.Type == "openai" && !isStreaming {
+		delete(body, "stream_options")
+	}
 	if isStreaming && backend.Type == "openai" {
 		opts, _ := body["stream_options"].(map[string]interface{})
 		if opts == nil {

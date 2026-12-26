@@ -923,11 +923,15 @@ func (r *Route) ModelNames() []string {
 }
 
 // VirtualModels returns the configured model names of all routes
-// (Route.ModelNames). A family serves more names than these.
+// (Route.ModelNames), each once. A family serves more names than these.
 func (c *Config) VirtualModels() []string {
 	names := make([]string, 0, len(c.Routes))
 	for i := range c.Routes {
-		names = append(names, c.Routes[i].ModelNames()...)
+		for _, name := range c.Routes[i].ModelNames() {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
 	}
 	return names
 }

@@ -135,6 +135,7 @@ func decide(cfg *config.Config, rtr *router.Router, opts proxyOpts, r *http.Requ
 	}
 
 	res, err := rtr.Resolve(d.Model, body)
+	family := cfg.FamilyRefusing(d.Model)
 	switch {
 	case err == nil:
 		d.res, d.backend = res, res.Backend
@@ -143,8 +144,10 @@ func decide(cfg *config.Config, rtr *router.Router, opts proxyOpts, r *http.Requ
 		if entry, ok := cfg.Route(d.Model); ok {
 			d.Route = entry.VirtualModel
 		}
-	case !cfg.Server.PassthroughUnrouted:
-		if family := cfg.FamilyRefusing(d.Model); family != nil {
+	// A family's own name is never passed through: in usage events it means
+	// the family.
+	case !cfg.Server.PassthroughUnrouted, family != nil && family.VirtualModel == d.Model:
+		if family != nil {
 			return d, fmt.Errorf("%w: a model name of the family %q has at most %d bytes, something in the place of the *, and no * itself",
 				ErrUnknownModel, family.VirtualModel, config.MaxFamilyModelBytes)
 		}

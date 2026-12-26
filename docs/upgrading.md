@@ -1,7 +1,8 @@
 # Upgrading
 
-What changes for a configuration that already loads. Every old configuration
-still loads, unless an entry here says otherwise.
+What changes for a configuration that already loads. Every old configuration still
+loads, with one exception: a route with a `*` in a `virtual_model` or an `alias`,
+such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 
 ## Unreleased
 
@@ -14,6 +15,8 @@ still loads, unless an entry here says otherwise.
   were not counted and stream loop detection did not run. For Ollama it was put
   under `options`, where it has no effect: now such a route really turns streaming
   on or off. The caller gets the form of answer that the route sets.
+- **`stream_options` is removed from an OpenAI request without a stream,** where
+  OpenAI refuses it. So a route can turn streaming off for clients that send it.
 - **A `model` in a route's `inject`** is now the real model in usage events and
   metrics too. For Ollama it was put under `options`, and the request had no model.
 - **`stream` in Ollama's `options` is dropped.** It replaced the caller's own `stream`.

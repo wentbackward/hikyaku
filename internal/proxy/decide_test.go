@@ -61,7 +61,7 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 				up := newLoginUpstream(t, nil)
 				s, events, _ := newDecideServer(t, up.URL, backendType, fmt.Sprintf(", passthrough_unrouted: %v", passthrough), routes)
 				for _, model := range models {
-					for _, rest := range []string{``, `,"stream":true`, `,"stream":false`, `,"stream":null`, `,"options":{"stream":true,"top_k":3}`,
+					for _, rest := range []string{``, `,"stream":true`, `,"stream":false`, `,"stream":null`, `,"stream":true,"stream_options":{"include_usage":true}`, `,"options":{"stream":true,"top_k":3}`,
 						`,"images":["iVBORw0KGgo="]`,
 						`,"messages":[{"role":"user","content":[{"type":"image"}]}]`} {
 						body := fmt.Sprintf(`{"model":%q%s}`, model, rest)
@@ -102,6 +102,12 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 							asked = false // whatever the body says
 						}
 						ev := (*events)[len(*events)-1]
+						if model == "fam-*" {
+							t.Errorf("%s: the family's own name is served as a model", body)
+						}
+						if backendType == "openai" && strings.Contains(string(raw), "stream_options") != asked {
+							t.Errorf("%s: stream %v, but the backend got %s", body, asked, raw)
+						}
 						if d.RealModel != got.Model || d.Stream != asked || d.Protocol != backendType {
 							t.Errorf("%s: decided %+v, the backend got %s", body, d, raw)
 						}
@@ -205,7 +211,8 @@ func TestFamily_ServesTheCallersModel(t *testing.T) {
 func TestFamily_ModelsListAndLogNameOnlyExamples(t *testing.T) {
 	up := newLoginUpstream(t, nil)
 	s, _, _ := newDecideServer(t, up.URL, "anthropic", "", `
-  - {virtual_model: "claude-*", backend: be, context_length: 9, examples: [claude-shown, claude-own]}
+  - {virtual_model: "claude-*", backend: be, context_length: 9, examples: [claude-shown, claude-shown, claude-own, claude-long-1]}
+  - {virtual_model: "claude-long-*", backend: be, context_length: 7}
   - {virtual_model: claude-own, backend: be}`)
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
@@ -220,10 +227,13 @@ func TestFamily_ModelsListAndLogNameOnlyExamples(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(list.Data); got != "[{claude-shown 9} {claude-own 0}]" {
+	if got := fmt.Sprint(list.Data); got != "[{claude-shown 9} {claude-own 0} {claude-long-1 7}]" {
 		t.Errorf("models: %s", got)
 	}
 	cfg := s.Config()
+	if got := fmt.Sprint(cfg.VirtualModels()); got != "[claude-shown claude-own claude-long-1]" {
+		t.Errorf("available models: %s", got)
+	}
 	if v, r := logModels(cfg, "claude-*", "claude-shown"); v != "claude-*" || r != "claude-shown" {
 		t.Errorf("an example is logged as %s→%s", v, r)
 	}

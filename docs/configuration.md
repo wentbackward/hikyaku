@@ -357,11 +357,11 @@ routes:
 ```
 
 - The backend gets the model name that the caller sends, unchanged. So a family has no `real_model`, `alias` or `auto_route`. Everything else works as on any route, `backend_group` included.
-- The `*` stands at the end, after at least one character, and for at least one character. A name longer than 256 bytes, or with a `*` in it, belongs to no family: without `passthrough_unrouted` the caller gets a 404 that says so.
+- The `*` stands at the end, after at least one character, and for at least one character. A name longer than 256 bytes, or with a `*` in it, belongs to no family: without `passthrough_unrouted` the caller gets a 404 that says so. The pattern itself (`claude-*`) is refused with it too.
 - A route with exactly the requested name or alias always wins. Between two families the longer beginning wins (`claude-opus-*` before `claude-*`). The order in the file does not matter.
 - What no route and no family matches is an unknown model: refused, or sent to the default backend with `passthrough_unrouted`.
 - `auto_route` can lead to a model of a family (`claude-haiku-5-5`), not to `claude-*` itself.
-- `/v1/models` lists the `examples`, never the pattern.
+- `/v1/models` lists the `examples`, never the pattern. An example that another route serves is listed once, with that route's `context_length`.
 - Usage events, the journal and captures have `claude-*` as the virtual model and the caller's name as the real model. Metrics have `claude-*` as `model`. The log shows the caller's name only when it is one of the `examples`, else its length.
 
 Callers can use every model that the backend offers under this beginning, future ones included. List single models instead when that matters, for cost say.
