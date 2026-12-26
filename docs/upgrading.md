@@ -35,6 +35,12 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 - **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored: the
   caller's `max_tokens` was sent as the budget, or 8000. Check that yours is at least
   1024 and less than `max_tokens`; Anthropic refuses other values.
+- **The log at levels 0 to 2 has less of what the caller sends.** Values of
+  `anthropic-beta`, `Accept` and similar headers, header names and clients
+  (`User-Agent`) appear only when the proxy or your configuration knows them; of the
+  others the log has the number or the length. So does an object in a parameter
+  ([details](logging.md#what-each-level-may-contain)). To see a header of your own
+  by name, use it in a `headers` rule.
 - **`stream_options` is removed from an OpenAI request without a stream,** where
   OpenAI refuses it. So a route can turn streaming off for clients that send it.
 - **A `model` in a route's `inject`** is now the real model in usage events and

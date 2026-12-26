@@ -39,7 +39,7 @@ Set in `config.yaml` under `server.log_level`, or via the `LOG_LEVEL` environmen
 |---|---|
 | `0` | Errors only (default) |
 | `1` | One line per request — method, API path, virtual model → real model (configured routes only, see below), backend, upstream URL without its query string, status, duration. For an upstream error, one more line with the status, the request ID and the error body's length in bytes (`upstream error status=400 body_bytes=312`) |
-| `2` | Level 1 + incoming request headers (allowlisted protocol headers with their values, every other header as its length) + transformation summary (backend, target URL, model rewrite, auth type, merged params with every string value shown as its length) |
+| `2` | Level 1 + incoming request headers (known values of the protocol headers, other known headers as their length) + transformation summary (backend, target URL, model rewrite, auth type, merged params with every string value shown as its length) |
 | `3` | Level 2 + first 80 characters of the request body + the upstream error body (up to 1 KB) + the full text of errors that levels 0-2 render by allowlist |
 | `4` | Level 3 + full message text content (request and response) |
 
@@ -53,9 +53,10 @@ Levels 0, 1 and 2 never contain request or response **content** or other caller-
 - **Routing from config:** backend id, backend base URL and upstream URL (scheme, host and path only; never a query string, fragment or user info), auth type, stream-loop route label, and the upstream response id on a stream-loop trip line (up to 64 token characters, otherwise its length). The startup probe lists the model ids a backend reports the same way (up to 128 token characters each, otherwise the length).
 - **Load balancing (inspect builds only, level 0):** `[lb]` lines name an affinity key, a caller header value or a fingerprint of the client's session ID or of the first user message, only as the first 8 hex digits of its HMAC-SHA256 under a per-process random key (`affinity=1a2b3c4d`), so a low-entropy key cannot be recovered by hashing guesses. The hardened build compiles these lines out.
 - **Status and sizes:** HTTP status, `upstream error status=N body_bytes=N`, byte counts, and on a streamed request's line its end reason, `end=` one of the fixed [`EndReason`](metrics.md#per-request-usage-events) words (`complete`, `client_disconnect`, `upstream_error`, `stream_loop_abort`, `response_too_large`).
-- **Parameters:** merged sampling parameters, numbers and booleans as they are, every string as `<string len=N>`.
+- **Parameters:** merged sampling parameters, numbers and booleans as they are, every string as `<string len=N>` and every object as `<object len=N>`, its number of members.
 - **Message roles:** a standard role (`system`, `developer`, `user`, `assistant`, `tool`, `function`); any other value is `<non-standard>`.
-- **Headers (level 2):** values only for `Content-Type`, `Content-Length`, `Accept`, `Accept-Encoding`, `anthropic-version`, `anthropic-beta` and `OpenAI-Beta` (up to 128 printable ASCII characters), and the first product token of `User-Agent` (up to 32 token characters, the rest as its length). Every other header, credentials included, is `Name: <len=N>`.
+- **Headers (level 2):** in `Content-Type`, `Accept`, `Accept-Encoding`, `anthropic-version`, `anthropic-beta` and `OpenAI-Beta`, the values that the proxy knows or that a `headers.add` of your configuration sets, each once, and the number of the others: `anthropic-beta: context-1m-2025-08-07, <others=2>`. `Content-Length` as it is. Another header is `Name: <len=N>`, credentials included, when the proxy knows its name or the configuration has it (in a `headers` rule or as `affinity.key`). The rest is one line with their number, `<other headers=N>`.
+- **The client (levels 0 and 2):** the first token of `User-Agent` when it is a known client, such as `curl/8.5.0`, with the rest as its length. Otherwise only the length.
 - **Caller network address:** the remote address on level-0 unknown-model lines.
 - **Errors**, rendered by allowlist from their structure, never from their text. Only these parts are printed:
   - URL errors: the operation and the URL as scheme, host and path.
@@ -207,7 +208,7 @@ One file per request: `{YYYYMMDDTHHMMSS.sssZ}-{request_id}.json`, mode `0600`.
 - `resolved` is the body as sent to the backend (after defaults, caller overrides, clamp, and protocol-specific translation).
 - Streaming responses are captured as raw SSE bytes under `response.sse`; non-streaming responses are captured under `response.body`.
 - Per-response capture is capped at 5 MB; over-cap bodies set `response.truncated: true`.
-- Credential headers (`Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization`, `Cookie`) and `Set-Cookie` are redacted. A login sent on with `forward_caller_authorization` is also redacted where the backend's answer quotes it. (The level-2 header log goes further and prints every header off its protocol allowlist as its length; see [What each level may contain](#what-each-level-may-contain).)
+- Credential headers (`Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization`, `Cookie`) and `Set-Cookie` are redacted. A login sent on with `forward_caller_authorization` is also redacted where the backend's answer quotes it. (The level-2 header log goes further and prints only known values of protocol headers; see [What each level may contain](#what-each-level-may-contain).)
 
 ### Programmatic arming and filters (embedders)
 

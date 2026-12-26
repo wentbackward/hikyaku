@@ -14,9 +14,9 @@
 // only when they are configured routes or aliases (others as
 // <unknown model len=N>); backend ids and URLs from config (upstream URLs
 // without their query string); statuses and byte lengths; sampling params
-// with strings as lengths; standard message roles; allowlisted protocol
-// header values and the User-Agent product token (other headers as
-// lengths); the caller's network address; errors rendered by allowlist
+// with strings and objects as lengths; standard message roles; known values
+// of protocol headers and a known User-Agent (other headers as lengths, or
+// as their number when the name is unknown); the caller's network address; errors rendered by allowlist
 // from their structure (SafeErr), whose full text goes only to Body
 // (BodyErr).
 // Content goes only through Body and Content, which the hardened build

@@ -1093,7 +1093,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// ── L2: log incoming headers, L3: log body preview ────────────────────
 	rlog.Headers("[%s] %s %s", rid, r.Method, r.URL.Path)
 	if rlog.level() >= logger.LevelHeaders {
-		logged := logHeaders(r.Header)
+		logged, others := logHeaders(cfg, r.Header)
 		names := make([]string, 0, len(logged))
 		for k := range logged {
 			names = append(names, k)
@@ -1101,6 +1101,9 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		sort.Strings(names)
 		for _, k := range names {
 			rlog.Headers("[%s]   %s: %s", rid, k, logged[k])
+		}
+		if others > 0 {
+			rlog.Headers("[%s]   <other headers=%d>", rid, others)
 		}
 	}
 	preview := rawBody

@@ -424,7 +424,7 @@ func TestHeaderLog_RedactsCredentials(t *testing.T) {
 			t.Errorf("header log contains caller credential %q", v)
 		}
 	}
-	for _, want := range []string{"Authorization: <len=", "X-Request-Tag: <len=7>", "Content-Type: application/json"} {
+	for _, want := range []string{"Authorization: <len=", "<other headers=1>", "Content-Type: application/json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("header log missing %q:\n%s", want, out)
 		}

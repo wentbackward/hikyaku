@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,8 +12,9 @@ import (
 	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
-// Strings become their length; numbers, booleans and nil stay; lists and
-// objects are walked; the input is not modified.
+// Strings become their length; numbers, booleans and nil stay; lists are walked;
+// objects, whose names can be a caller's text, are counted; the input is not
+// modified.
 func TestLogParams_RedactsStringsKeepsNumbers(t *testing.T) {
 	in := map[string]interface{}{
 		"temperature": 0.7,
@@ -24,7 +26,7 @@ func TestLogParams_RedactsStringsKeepsNumbers(t *testing.T) {
 		"typed":       []string{"x"},
 	}
 	got := fmt.Sprintf("%v", logParams(in))
-	want := "map[nested:map[budget:1024 effort:<string len=4>] none:<nil> seed:42 stop:[<string len=10> <string len=3>] stream:true temperature:0.7 typed:<[]string>]"
+	want := "map[nested:<object len=2> none:<nil> seed:42 stop:[<string len=10> <string len=3>] stream:true temperature:0.7 typed:<[]string>]"
 	if got != want {
 		t.Errorf("logParams:\n got %s\nwant %s", got, want)
 	}
@@ -89,75 +91,68 @@ func TestLog_UpstreamErrorStatusAndLengthAtRequestLevel(t *testing.T) {
 	}
 }
 
-// Allowlisted protocol headers keep their values; every other header,
-// credentials included, is its length; an allowlisted value that is too
-// long or not printable ASCII is its length too.
-func TestLogHeaders_AllowlistOrLength(t *testing.T) {
+// A header value is printed as far as core or the configuration knows it; of
+// the rest, names included, the log has the number or the length.
+func TestLogHeaders_PrintsOnlyWhatIsKnown(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+server: {allow_plaintext: true}
+backends: [{id: be, type: openai, base_url: "http://127.0.0.1:1", group: g, headers: {remove: [X-From-Backend]}}]
+groups: {g: {affinity: {key: "header:X-From-Group"}}}
+routes: [{virtual_model: m, backend_group: g, headers: {add: {anthropic-beta: "own-beta-1, own-beta-2"}, rename: {X-Old: X-New}}}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := http.Header{
-		"Content-Type":      {"application/json"},
-		"Content-Length":    {"42"},
-		"Accept":            {"text/event-stream"},
-		"Accept-Encoding":   {"gzip"},
-		"anthropic-version": {"2023-06-01"},
-		"Anthropic-Beta":    {"tools-2024-04-04", "prompt-caching-2024-07-31"},
-		"Openai-Beta":       {"assistants=v2"},
-		"X-Title":           {"my secret project"},
-		"X-Auth-Token":      {"tok"},
-		"Authorization":     {"Bearer sk-x"},
-		"Cookie":            {"a=b"},
-		"Anthropic-Beta2":   {"x"},
+		"Content-Type":     {"Application/JSON; charset=utf-8"},
+		"Content-Length":   {"42"},
+		"Accept":           {"application/json, text/event-stream;q=0.9, secret/type, */*;secret=1"},
+		"Accept-Encoding":  {"gzip, secret"},
+		"anthropic-beta":   {"context-1m-2025-08-07,secret-beta", "own-beta-2, context-1m-2025-08-07, secret-beta-2"},
+		"Openai-Beta":      {"secret=v2"},
+		"X-Title":          {"my secret project"},
+		"Authorization":    {"Bearer sk-x"},
+		"X-From-Backend":   {"abc"},
+		"X-From-Group":     {"abcd"},
+		"X-Old":            {"abcde"},
+		"X-Secret-Project": {"x"},
+		"Secret":           {"x", "y"},
 	}
-	got := logHeaders(h)
 	want := map[string]string{
-		"Content-Type":      "application/json",
-		"Content-Length":    "42",
-		"Accept":            "text/event-stream",
-		"Accept-Encoding":   "gzip",
-		"Anthropic-Version": "2023-06-01",
-		"Anthropic-Beta":    "tools-2024-04-04, prompt-caching-2024-07-31",
-		"Openai-Beta":       "assistants=v2",
-		"X-Title":           "<len=17>",
-		"X-Auth-Token":      "<len=3>",
-		"Authorization":     "<len=11>",
-		"Cookie":            "<len=3>",
-		"Anthropic-Beta2":   "<len=1>",
+		"Content-Type":    "application/json;charset=utf-8",
+		"Content-Length":  "42",
+		"Accept":          "application/json, text/event-stream;q=0.9, <others=2>",
+		"Accept-Encoding": "gzip, <others=1>",
+		"Anthropic-Beta":  "context-1m-2025-08-07, own-beta-2, <others=2>",
+		"Openai-Beta":     "<others=1>",
+		"X-Title":         "<len=17>",
+		"Authorization":   "<len=11>",
+		"X-From-Backend":  "<len=3>",
+		"X-From-Group":    "<len=4>",
+		"X-Old":           "<len=5>",
 	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s: got %q, want %q", k, got[k], v)
-		}
-	}
-	if len(got) != len(want) {
-		t.Errorf("got %d headers, want %d: %v", len(got), len(want), got)
-	}
-
-	long := http.Header{"Content-Type": {strings.Repeat("a", maxLogHeaderValue+1)}}
-	long.Set("Accept", "text/plain\xc3\xa9")
-	got = logHeaders(long)
-	if got["Content-Type"] != fmt.Sprintf("<len=%d>", maxLogHeaderValue+1) {
-		t.Errorf("over-long allowlisted value: got %q", got["Content-Type"])
-	}
-	if got["Accept"] != "<len=12>" {
-		t.Errorf("non-ASCII allowlisted value: got %q", got["Accept"])
+	got, others := logHeaders(cfg, h)
+	if !reflect.DeepEqual(got, want) || others != 2 {
+		t.Errorf("got %v and %d others, want %v and 2", got, others, want)
 	}
 }
 
-// The User-Agent keeps only its first product token, within a fixed length
-// and the token character set; the rest is its length.
+// The User-Agent is printed when it is a known client with a plain version.
 func TestLogUserAgent(t *testing.T) {
-	cases := map[string]string{
-		"Go-http-client/1.1":                   "Go-http-client/1.1",
-		"curl/8.5.0":                           "curl/8.5.0",
-		"Anthropic/Python 0.40.0":              "Anthropic/Python <len=7>",
-		"OpenAI/JS 4.0 (secret comment)":       "OpenAI/JS <len=21>",
-		"":                                     "<len=0>",
-		" leading-space":                       "<len=14>",
-		strings.Repeat("a", maxLogUserAgent+1): fmt.Sprintf("<len=%d>", maxLogUserAgent+1),
-		"name(with)parens/1":                   "<len=18>",
-		"tool/1.0;secret":                      "<len=15>",
-		strings.Repeat("b", maxLogUserAgent) + " x": strings.Repeat("b", maxLogUserAgent) + " <len=2>",
-	}
-	for in, want := range cases {
+	for in, want := range map[string]string{
+		"Go-http-client/1.1":                 "Go-http-client/1.1",
+		"curl/8.5.0":                         "curl/8.5.0",
+		"Anthropic/Python 0.40.0":            "Anthropic/Python <len=7>",
+		"OpenAI/JS 4.0 (secret comment)":     "OpenAI/JS <len=21>",
+		"claude-cli/2.1.358 (external, cli)": "claude-cli/2.1.358 <len=16>",
+		"":                                   "<len=0>",
+		" leading-space":                     "<len=14>",
+		"secret-project/1.0":                 "<len=18>",
+		"secret":                             "<len=6>",
+		"curl/secret":                        "<len=11>",
+		"curl/1.0;secret":                    "<len=15>",
+		"curl/" + strings.Repeat("1", 40):    "<len=45>",
+	} {
 		if got := logUserAgent(in); got != want {
 			t.Errorf("logUserAgent(%q) = %q, want %q", in, got, want)
 		}

@@ -28,8 +28,9 @@ func (n redactedString) String() string { return fmt.Sprintf("<string len=%d>", 
 
 // logParams returns a copy of the merged sampling parameters fit for the
 // level-2 transformation summary: numbers and booleans as they are, every
-// string (a caller's stop sequences, for one) as its length, and any other
-// value as its type. Nested lists and objects are walked.
+// string (a caller's stop sequences, for one) as its length, an object, whose
+// names can be a caller's text too, as its number of members, and any other value
+// as its type. Lists are walked.
 func logParams(params map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(params))
 	for k, v := range params {
@@ -51,7 +52,7 @@ func logParamValue(v interface{}) interface{} {
 		}
 		return out
 	case map[string]interface{}:
-		return logParams(x)
+		return fmt.Sprintf("<object len=%d>", len(x))
 	}
 	switch reflect.ValueOf(v).Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
@@ -82,58 +83,162 @@ func logRole(role interface{}) string {
 	return "<non-standard>"
 }
 
-// logHeaderValues are the protocol headers whose values the level-2 header
-// dump prints (canonical names). Every other header is caller text of
-// unknown meaning, a custom title or a credential the redaction list does
-// not name, and is printed as its length only. User-Agent is handled by
-// logUserAgent.
-var logHeaderValues = map[string]bool{
-	"Content-Type":      true,
-	"Content-Length":    true,
-	"Accept":            true,
-	"Accept-Encoding":   true,
-	"Anthropic-Version": true,
-	"Anthropic-Beta":    true,
-	"Openai-Beta":       true,
+// logHeaderValues are the protocol headers of which the level-2 header dump
+// prints the values that are in the list, in lower case. A value is caller text,
+// so the others are only counted. A provider's new beta is counted until it is
+// added here or to a headers rule of the configuration.
+var logHeaderValues = map[string][]string{
+	"Content-Type":      {"application/json", "text/plain", "application/octet-stream", "application/x-www-form-urlencoded", "multipart/form-data"},
+	"Accept":            {"*/*", "application/json", "application/x-ndjson", "text/event-stream", "text/plain", "text/html", "application/*", "text/*"},
+	"Accept-Encoding":   {"gzip", "deflate", "br", "zstd", "identity", "*"},
+	"Anthropic-Version": {"2023-01-01", "2023-06-01", "2026-10-21"},
+	"Anthropic-Beta": {
+		"advisor-tool-2026-03-01", "claude-code-20250219", "code-execution-2025-05-22", "compact-2026-01-12",
+		"compact-2026-09-04", "computer-use-2024-10-22", "computer-use-2025-01-24", "computer-use-2025-11-24",
+		"context-1m-2025-08-07", "context-management-2025-06-27", "dev-full-thinking-2025-05-14",
+		"effort-2025-11-24", "extended-cache-ttl-2025-04-11", "fallback-credit-2026-06-01",
+		"fallback-credit-2026-07-01", "fast-mode-2026-02-01", "files-api-2025-04-14",
+		"fine-grained-tool-streaming-2025-05-14", "inline-tools-2026-09-15", "interleaved-thinking-2025-05-14",
+		"mcp-client-2025-04-04", "mcp-client-2025-11-20", "mcp-client-2026-09-15", "mcp-client-2026-11-21",
+		"message-batches-2024-09-24", "message-threads-2026-08-12", "mid-conversation-output-config-2026-07-01",
+		"mid-conversation-system-clear-at-2026-08-21", "mid-conversation-tool-changes-2026-07-01",
+		"model-context-window-exceeded-2025-08-26", "oauth-2025-04-20", "output-128k-2025-02-19",
+		"output-300k-2026-03-24", "pdfs-2024-09-25", "prompt-caching-2024-07-31",
+		"server-side-fallback-2026-06-01", "server-side-fallback-2026-07-01", "skills-2025-10-02",
+		"structured-outputs-2025-11-13", "task-budgets-2026-03-13", "thinking-binding-controls-2026-08-01",
+		"thinking-display-titles-2026-12-01", "thinking-display-updates-2026-08-18",
+		"thinking-token-count-2026-05-13", "token-counting-2024-11-01", "token-efficient-tools-2025-02-19",
+		"user-profiles-2026-03-24", "user-profiles-2026-08-18", "user-profiles-2026-09-04",
+	},
+	"Openai-Beta": {"assistants=v1", "assistants=v2", "realtime=v1", "responses=experimental"},
 }
 
-// maxLogHeaderValue caps an allowlisted header value; a longer one, or one
-// with characters outside printable ASCII, is printed as its length.
-const maxLogHeaderValue = 128
+// logHeaderNames are further headers that the dump names, with the length of
+// their value.
+var logHeaderNames = []string{
+	"Accept-Language", "Anthropic-Dangerous-Direct-Browser-Access", "Api-Key", "Authorization", "Cache-Control",
+	"Connection", "Cookie", "Forwarded", "Helicone-Auth", "Http-Referer", "Idempotency-Key", "Openai-Organization",
+	"Openai-Project", "Origin", "Pragma", "Proxy-Authorization", "Referer", "Sec-Fetch-Dest", "Sec-Fetch-Mode",
+	"Sec-Fetch-Site", "Traceparent", "Tracestate", "Via", "X-Api-Key", "X-App", "X-Claude-Code-Agent-Id",
+	"X-Claude-Code-Parent-Agent-Id", "X-Claude-Code-Session-Id", "X-Forwarded-For", "X-Forwarded-Host",
+	"X-Forwarded-Port", "X-Forwarded-Proto", "X-Goog-Api-Key", "X-Real-Ip", "X-Request-Id", "X-Stainless-Arch",
+	"X-Stainless-Async", "X-Stainless-Helper-Method", "X-Stainless-Lang", "X-Stainless-Os",
+	"X-Stainless-Package-Version", "X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version",
+	"X-Stainless-Timeout", "X-Title",
+}
 
-// maxLogUserAgent caps the User-Agent product token that is printed.
-const maxLogUserAgent = 32
-
-// logHeaders renders the request headers for the level-2 dump: allowlisted
-// protocol headers with their values, the User-Agent's first product token,
-// and every other header, credentials included, as <len=N>.
-func logHeaders(h http.Header) map[string]string {
-	out := make(map[string]string, len(h))
+// logHeaders renders the request headers for the level-2 dump: the known values
+// of the protocol headers, a known User-Agent, and the other headers that core
+// or cfg names, credentials included, as <len=N>. A name that neither knows is
+// caller text: others is how many there are.
+func logHeaders(cfg *config.Config, h http.Header) (out map[string]string, others int) {
+	named, values := configuredHeaders(cfg)
+	for _, name := range logHeaderNames {
+		named[name] = true
+	}
+	out = make(map[string]string, len(h))
 	for k, vs := range h {
 		name := http.CanonicalHeaderKey(k)
 		v := strings.Join(vs, ", ")
+		known, isProtocol := logHeaderValues[name]
 		switch {
 		case name == "User-Agent":
 			out[name] = logUserAgent(v)
-		case logHeaderValues[name] && len(v) <= maxLogHeaderValue && printableASCII(v):
+		case name == "Content-Length" && digitsAndDots(v):
 			out[name] = v
-		default:
+		case isProtocol:
+			out[name] = logKnownValues(v, slices.Concat(known, values[name]))
+		case named[name]:
 			out[name] = lenOnly(v)
+		default:
+			others++
 		}
 	}
-	return out
+	return out, others
 }
 
-// logUserAgent returns the User-Agent's first product token (name/version)
-// when it is at most maxLogUserAgent bytes of token characters, and the
-// header's length otherwise. Comments and further tokens are dropped.
+// configuredHeaders returns the header names in cfg, and the values that its
+// rules set in the protocol headers. The other values can be credentials.
+func configuredHeaders(cfg *config.Config) (named map[string]bool, values map[string][]string) {
+	named, values = map[string]bool{"Content-Length": true}, map[string][]string{}
+	add := func(op config.HeadersOp) {
+		for _, name := range op.Remove {
+			named[http.CanonicalHeaderKey(name)] = true
+		}
+		for from, to := range op.Rename {
+			named[http.CanonicalHeaderKey(from)], named[http.CanonicalHeaderKey(to)] = true, true
+		}
+		for k, v := range op.Add {
+			name := http.CanonicalHeaderKey(k)
+			named[name] = true
+			if _, ok := logHeaderValues[name]; ok {
+				for _, one := range strings.Split(v, ",") {
+					values[name] = append(values[name], strings.ToLower(strings.TrimSpace(one)))
+				}
+			}
+		}
+	}
+	for i := range cfg.Backends {
+		add(cfg.Backends[i].Headers)
+	}
+	for i := range cfg.Routes {
+		add(cfg.Routes[i].Headers)
+	}
+	for _, g := range cfg.Groups {
+		if name, ok := strings.CutPrefix(g.Affinity.Key, "header:"); ok {
+			named[http.CanonicalHeaderKey(name)] = true
+		}
+	}
+	return named, values
+}
+
+// logKnownValues prints the values of the comma-separated list v that are in
+// known, each once, and how many others there are.
+func logKnownValues(v string, known []string) string {
+	var out []string
+	others := 0
+	for _, one := range strings.Split(v, ",") {
+		value, param, _ := strings.Cut(strings.ToLower(strings.TrimSpace(one)), ";")
+		value, param = strings.TrimSpace(value), strings.TrimSpace(param)
+		q, isQ := strings.CutPrefix(param, "q=")
+		switch {
+		case !slices.Contains(known, value), param != "" && param != "charset=utf-8" && (!isQ || len(q) > 5 || !digitsAndDots(q)):
+			others++
+			continue
+		case param != "":
+			value += ";" + param
+		}
+		if !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	if others > 0 {
+		out = append(out, fmt.Sprintf("<others=%d>", others))
+	}
+	return strings.Join(out, ", ")
+}
+
+// logClients are the clients that logUserAgent names: the product, or the SDK
+// with its language.
+var logClients = []string{
+	"Anthropic/Go", "Anthropic/JS", "Anthropic/Java", "Anthropic/Python", "Anthropic/Ruby",
+	"AsyncAnthropic/Python", "AsyncOpenAI/Python", "Bun", "Go-http-client", "Mozilla", "Ollama", "OpenAI/Go", "OpenAI/JS",
+	"OpenAI/Java", "OpenAI/Python", "OpenAI/Ruby", "PostmanRuntime", "Python-urllib", "Wget", "aiohttp", "axios",
+	"claude-cli", "claude-code", "curl", "litellm", "node", "node-fetch", "ollama", "okhttp", "python-httpx",
+	"python-requests", "undici",
+}
+
+// maxLogVersion caps a client's version that is printed.
+const maxLogVersion = 16
+
+// logUserAgent returns the User-Agent's first token when it is a known client,
+// alone or with a version of digits and dots, and the header's length otherwise.
+// Comments and further tokens are dropped.
 func logUserAgent(ua string) string {
 	tok, _, _ := strings.Cut(ua, " ")
-	if tok == "" || len(tok) > maxLogUserAgent {
-		return lenOnly(ua)
-	}
-	for _, r := range tok {
-		if !uaTokenRune(r) {
+	if !slices.Contains(logClients, tok) {
+		product, version, _ := strings.Cut(tok, "/")
+		if !slices.Contains(logClients, product) || len(version) > maxLogVersion || !digitsAndDots(version) {
 			return lenOnly(ua)
 		}
 	}
@@ -143,20 +248,9 @@ func logUserAgent(ua string) string {
 	return tok
 }
 
-func uaTokenRune(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-/+", r)
-}
+func digitsAndDots(s string) bool { return s != "" && strings.Trim(s, "0123456789.") == "" }
 
 func lenOnly(s string) string { return fmt.Sprintf("<len=%d>", len(s)) }
-
-func printableASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
-}
 
 // logModels renders a request's model pair for levels 0-2. A model name is
 // caller text unless it names a configured route or alias: then the
