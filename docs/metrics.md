@@ -22,7 +22,9 @@ All metrics are exported via OpenTelemetry with a Prometheus exporter. Default e
 | `hikyaku_zero_content_blocked_total` | Counter | `route` | Large requests stopped by [zero-content detection](configuration.md#request-defenders) because their last user message is empty |
 | `hikyaku_panics_recovered_total` | Counter | `where` | Panics the proxy recovered from, by the piece of work they ended ([values](security.md#faults-in-the-proxy)). Any increase is a bug to report |
 
-`model` is the real model; for a [family of models](configuration.md#families-of-models) it is the pattern, such as `claude-*`.
+`model` is the real model; for a [family of models](configuration.md#families-of-models) it is the pattern, such as `claude-*`, and for a request without a route
+(`passthrough_unrouted`) it is `(unrouted)`. A name that a caller chooses is never a
+label; usage events have it.
 
 ## Token counters
 
@@ -117,12 +119,13 @@ estimates them):
 | `client_disconnect` | The client went away before the stream ended |
 | `upstream_error` | Reading the upstream stream failed (reset, truncated body, idle timeout, a [panic](security.md#faults-in-the-proxy) while it was read or parsed) |
 | `stream_loop_abort` | Stream loop detection ended the stream; `LoopChannel` is `reasoning` or `content` |
-| `response_too_large` | The response went over a [decoded response cap](security.md#response-size-caps). Refused with a `502` (not streamed, or a declared length over the cap): no token counts. Cut off mid-stream: the counts it carried so far |
+| `response_too_large` | The response went over a [decoded response cap](security.md#response-size-caps). Refused with a `502` (no stream asked for, or a declared length over the cap): no token counts. Cut off mid-stream: the counts it carried so far |
 
 `Streamed` is the form of the answer, which is what the counts are read by. A
-provider can answer in the other form than it was asked for. The stream type in
-`Content-Type` decides (`text/event-stream`; `application/x-ndjson` for Ollama),
-otherwise the start of the body.
+provider can answer in the other form than it was asked for. The start of the body
+decides, whatever its `Content-Type` says. For Ollama, one object in one line can be
+either. It counts as a stream if one was asked for, or if it is labeled as one
+(`application/x-ndjson`).
 
 `AnsweredModel` is the model the upstream names in its answer, streamed or
 not, on every lane; empty when it names none. It is the provider's text, cut to
@@ -154,7 +157,8 @@ No metric carries response text.
 ## Labels
 
 - **`backend`** — the backend ID from config (e.g. `my-vllm`, `anthropic`)
-- **`model`** — the real model name sent upstream (e.g. `Qwen/Qwen3.5-9B`)
+- **`model`** — the real model name sent upstream (e.g. `Qwen/Qwen3.5-9B`), the
+  pattern of a family, or `(unrouted)`
 - **`status`** — HTTP status code or `error` for upstream failures (the 502 path: no response was sent, or a non-streamed body could not be read). A streamed response keeps the `200` it started with however it ended: a stream that failed mid-way, was cut off at a cap or lost its client is counted in `llm_requests_total` and `llm_request_duration_seconds` under `status="200"`. Its end reason is the `UsageEvent`'s `EndReason` and the `end=` field of its level-1 request log line; whether it counted against the backend is in [Health signals](configuration.md#health-signals).
 - **`route`** — the route's `virtual_model` (never an alias); `(unrouted)`
   for passthrough requests

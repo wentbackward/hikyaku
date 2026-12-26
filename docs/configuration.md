@@ -450,17 +450,19 @@ An adaptive model decides itself how much it thinks, so `thinking_budget` is not
     inject:
       output_config: {effort: high}
 
-  - virtual_model: "claude-haiku-4-*"
+  - virtual_model: "claude-haiku-4-*"   # and each other model up to Claude 4.5, see below
     backend: anthropic
     defaults:
       enable_thinking: true
       thinking_budget: 4000        # optional; at least 1024, and less than max_tokens
 ```
 
+Here `claude-*` sends the adaptive form to every model without a route of its own. Models up to Claude 4.5 refuse it, so each one that your callers use needs a route with the form `budget`, such as `"claude-opus-4-5-*"` and `"claude-sonnet-4-5-*"`. The `*` stands for at least one character: the names without a date, `claude-opus-4-5` and `claude-sonnet-4-5`, need routes too.
+
 **Without a `thinking_budget`,** the form `budget` sends 8000 tokens, or less so that 1024 tokens of `max_tokens` are left for the answer. Anthropic takes no budget under 1024, so a request with a `max_tokens` under 2048 cannot think:
 
 - When `enable_thinking: true` is only the route's default, the request is sent without thinking. Small requests, for a title say, still work.
-- When the route clamps it, or the caller asks for it, the answer is a `400` that says so.
+- When the route clamps or injects it, or the caller asks for it, the answer is a `400` that says so.
 
 A `thinking_budget` that is set is sent as it is.
 
@@ -469,7 +471,7 @@ A `thinking_budget` that is set is sent as it is.
 | `clamp` | Caller's `thinking` |
 |---|---|
 | `enable_thinking: false` | removed, in every form that turns thinking on |
-| `enable_thinking: true` | replaced by the route's form and budget, whether it was more or less. With `thinking_form: adaptive`, a caller's `{type: adaptive}` stays |
+| `enable_thinking: true` | replaced by the route's form and budget, whether it was more or less. With `thinking_form: adaptive`, a caller's `{type: adaptive}` stays. A caller's top-level `thinking_budget` still sets the budget: clamp `thinking_budget` too to limit it |
 | `thinking_budget: N` alone | a larger `budget_tokens` is lowered to N. Adaptive thinking has no budget and is not limited: clamp `enable_thinking` too, or limit `max_tokens` |
 
 ### Per-route system prompt and body injection
@@ -1097,7 +1099,7 @@ Each applied config is a new **generation**: the config passed to `New` is gener
 
 The request's log lines are capped at the generation's configured level as well as the process-wide one (see above).
 
-A host that holds a client's upload, reloads, then releases the body therefore cannot get the request served by a config the hook did not see. A non-nil error ends the request with no upstream contact: `503` with `{"error":"request not admitted"}`, or the status of a `*hikyaku.AdmissionError` in the error chain (400–599). The error text is logged, never sent to the client. `/health` does not call the hook; neither do requests that end before routing (wrong method, unreadable or invalid body, or a body over `max_request_body_mb`, which is read from the live config before the body arrives). The hook runs on the request path and must be cheap.
+A host that holds a client's upload, reloads, then releases the body therefore cannot get the request served by a config the hook did not see. A non-nil error ends the request with no upstream contact: `503` with the message `request not admitted` in the error format of the caller's API (for Ollama `{"error":"request not admitted"}`), or the status of a `*hikyaku.AdmissionError` in the error chain (400–599). The error text is logged, never sent to the client. `/health` does not call the hook; neither do requests that end before routing (wrong method, unreadable or invalid body, or a body over `max_request_body_mb`, which is read from the live config before the body arrives). The hook runs on the request path and must be cheap.
 
 ### Embedding: where a request goes
 

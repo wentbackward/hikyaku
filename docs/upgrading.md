@@ -20,6 +20,12 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
   passed on with no tokens counted. Now a stream is also watched for loops and
   passed on as it comes, whoever asked for it. `UsageEvent.Streamed` says what the
   answer was; the request journal's `streaming` is still what the request asked.
+  One JSON object in answer to `stream: true` is limited by `max_response_body_mb`
+  (256), no longer by `max_response_line_mb` (16), and a copy is held until its end.
+- **The metric label `model` is `(unrouted)` for a request without a route.** With
+  `passthrough_unrouted` it was the name the caller sent, so one caller could create
+  any number of time series. For the figures of a model, give it a route or a
+  [family](configuration.md#families-of-models). Usage events still have the name.
 - **A `stream` that is not `true`, `false` or `null` gets a 400.** Values such as
   `"true"` or `1` were passed on, and a tolerant backend then streamed without
   having been asked for its token counts. `null` now counts as not given, so the
@@ -32,8 +38,8 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 - **`enable_thinking: true` works without a `thinking_budget` on Anthropic.** The
   caller's whole `max_tokens` was the budget, which Anthropic always refuses. Now it is
   8000, or less to leave 1024 tokens for the answer. With a `max_tokens` under 2048
-  there is no thinking; if the route clamps it or the caller asks for it, the proxy
-  answers with a `400`.
+  there is no thinking; if the route clamps or injects it, or the caller asks for it,
+  the proxy answers with a `400`.
 - **A clamp of `thinking_budget` limits a caller's own `thinking`.** A larger
   `budget_tokens` is lowered to it; it was passed on.
 - **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored,
@@ -63,9 +69,15 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 - **Sessions of Claude Code are told apart in a group.** The new default
   `affinity.key: session` uses the session ID it sends. Other clients are told apart
   by their whole first message, not by its first 2048 bytes, which for coding clients
-  are often the same in every session. So sessions that shared one backend can now
-  spread over the group. `affinity: {key: first_user_message, max_content_bytes: 2048}`
-  gives the old behaviour.
+  are often the same in every session. This also changes a configured
+  `key: first_user_message` without a `max_content_bytes`, or with 0: it read 2048
+  bytes and now reads the whole message.
+  - Sessions that shared one backend can now spread over the group. Each backend then
+    builds its own prompt cache of the beginning they share.
+  - A client without a session ID that changes its first message after byte 2048
+    between turns now changes the backend too.
+  - `affinity: {key: first_user_message, max_content_bytes: 2048}` gives the old
+    behaviour.
 - **`drop_empty_content` lets tool use pass.** With it on, an OpenAI or Ollama
   assistant message with `tool_calls` and no text was refused, and so was a `tool`
   message without output. Now they are sent on. If your provider rejects them, the
