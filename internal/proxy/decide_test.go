@@ -58,10 +58,27 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 	for path, backendType := range lanes {
 		for _, passthrough := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s passthrough=%v", path, passthrough), func(t *testing.T) {
-				up := newLoginUpstream(t, nil)
+				var up *loginUpstream
+				up = newLoginUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+					// The answer has the form that was asked for.
+					up.mu.Lock()
+					defer up.mu.Unlock()
+					var asked struct{ Stream *bool }
+					_ = json.Unmarshal(up.bodies[len(up.bodies)-1], &asked)
+					byDefault := r.URL.Path == "/api/chat" || r.URL.Path == "/api/generate"
+					switch {
+					case endpoints[r.URL.Path].neverStreams, asked.Stream == nil && !byDefault, asked.Stream != nil && !*asked.Stream:
+						w.Header().Set("Content-Type", "application/json")
+					case backendType == "ollama":
+						w.Header().Set("Content-Type", "application/x-ndjson")
+					default:
+						w.Header().Set("Content-Type", "text/event-stream")
+					}
+					_, _ = w.Write([]byte("{}"))
+				})
 				s, events, _ := newDecideServer(t, up.URL, backendType, fmt.Sprintf(", passthrough_unrouted: %v", passthrough), routes)
 				for _, model := range models {
-					for _, rest := range []string{``, `,"stream":true`, `,"stream":false`, `,"stream":null`, `,"stream":true,"stream_options":{"include_usage":true}`, `,"options":{"stream":true,"top_k":3}`,
+					for _, rest := range []string{``, `,"stream":true`, `,"stream":false`, `,"stream":null`, `,"stream":"true"`, `,"stream":true,"stream_options":{"include_usage":true}`, `,"options":{"stream":true,"top_k":3}`,
 						`,"images":["iVBORw0KGgo="]`,
 						`,"messages":[{"role":"user","content":[{"type":"image"}]}]`} {
 						body := fmt.Sprintf(`{"model":%q%s}`, model, rest)
@@ -75,7 +92,13 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 						rec := serveLogin(s, path, body, nil)
 
 						if err != nil {
-							if !errors.Is(err, ErrUnknownModel) || rec.Code != http.StatusNotFound || len(up.all()) != sent {
+							want := http.StatusNotFound
+							if errors.Is(err, ErrInvalidBody) {
+								want = http.StatusBadRequest
+							} else if !errors.Is(err, ErrUnknownModel) {
+								t.Errorf("%s: Decide says %v", body, err)
+							}
+							if rec.Code != want || len(up.all()) != sent {
 								t.Errorf("%s: Decide says %v, the proxy answered %d", body, err, rec.Code)
 							}
 							continue
@@ -91,7 +114,7 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 							Model  string
 							Stream *bool
 						}
-						if err := json.Unmarshal(raw, &got); err != nil {
+						if err := json.Unmarshal(raw, &got); err != nil && !endpoints[path].neverStreams {
 							t.Fatal(err)
 						}
 						asked := path == "/api/chat" || path == "/api/generate"
