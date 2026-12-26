@@ -18,7 +18,9 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 - **Tokens are counted by the form of the answer, not of the request.** An answer in
   the other form than was asked for, such as a stream after `stream: false`, was
   passed on with no tokens counted. Now a stream is also watched for loops and
-  passed on as it comes, whoever asked for it. `UsageEvent.Streamed` says what the
+  passed on as it comes, whoever asked for it. The exception is an Ollama stream that
+  nobody asked for and that is not labeled as one (`application/x-ndjson`): its tokens
+  are counted, but it is held until its end and not watched. `UsageEvent.Streamed` says what the
   answer was; the request journal's `streaming` is still what the request asked.
   Tokens in a stream's last line are counted when that line has no line end, and so
   are those of an answer that begins with a byte order mark.
