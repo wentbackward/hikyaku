@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -168,13 +169,48 @@ func TestZeroContent_RefusalIsReadableLoggedAndCounted(t *testing.T) {
 	}
 }
 
+// The empty answer is one that the caller's client can read: in the form of its
+// API, for the model it asked for, and as a stream if it asked for one.
 func TestZeroContent_InjectMinimalResponse(t *testing.T) {
-	s, _ := newDefenderServer(t, "http://127.0.0.1:1", "openai",
-		"defenders: {zero_content_detection: {enabled: true, action: inject_minimal_response}}")
-	rec := serveLogin(s, "/v1/chat/completions", conversation(largeHistory(4000), userMessage(`""`)), nil)
-	var answer struct{ Object string }
-	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK || answer.Object != "chat.completion" {
-		t.Errorf("status %d, %v: %s", rec.Code, err, rec.Body)
+	const (
+		usage     = `"usage":{"input_tokens":0,"output_tokens":0}`
+		message   = `"id":"ID","type":"message","role":"assistant","model":"other-name","content":[]`
+		chatChunk = `data: {"id":"ID","object":"chat.completion.chunk","created":0,"model":"other-name","choices":[{"index":0,`
+		ollama    = `{"model":"other-name","created_at":"TIME","message":{"role":"assistant","content":""},"done":true,"done_reason":"length","total_duration":0,"load_duration":0,"prompt_eval_count":0,"prompt_eval_duration":0,"eval_count":0,"eval_duration":0}`
+	)
+	for _, tc := range []struct{ path, backendType, stream, contentType, want string }{
+		{"/v1/chat/completions", "openai", "false", "application/json",
+			`{"id":"ID","object":"chat.completion","created":0,"model":"other-name","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`},
+		{"/v1/chat/completions", "openai", "true", "text/event-stream",
+			chatChunk + `"delta":{"role":"assistant","content":""},"finish_reason":null}]}` + "\n\n" +
+				chatChunk + `"delta":{},"finish_reason":"length"}]}` + "\n\ndata: [DONE]\n\n"},
+		{"/v1/messages", "anthropic", "false", "application/json",
+			`{` + message + `,"stop_reason":"max_tokens","stop_sequence":null,` + usage + `}`},
+		{"/v1/messages", "anthropic", "true", "text/event-stream",
+			"event: message_start\n" + `data: {"type":"message_start","message":{` + message + `,"stop_reason":null,"stop_sequence":null,` + usage + "}}\n\n" +
+				"event: message_delta\n" + `data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"output_tokens":0}}` + "\n\n" +
+				"event: message_stop\n" + `data: {"type":"message_stop"}` + "\n\n"},
+		{"/api/chat", "ollama", "false", "application/json", ollama},
+		{"/api/chat", "ollama", "true", "application/x-ndjson", ollama + "\n"},
+	} {
+		t.Run(tc.path+" stream "+tc.stream, func(t *testing.T) {
+			s, _ := newDefenderServer(t, "http://127.0.0.1:1", tc.backendType,
+				"defenders: {zero_content_detection: {enabled: true, action: inject_minimal_response}}")
+			body := strings.Replace(conversation(largeHistory(4000), userMessage(`""`)), `"model":"m"`, `"model":"other-name","stream":`+tc.stream, 1)
+			rec := serveLogin(s, tc.path, body, nil)
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != tc.contentType {
+				t.Errorf("status %d, headers %v", rec.Code, rec.Header())
+			}
+			got := rec.Body.String()
+			for pattern, fixed := range map[string]string{
+				`"created":[1-9]\d+`: `"created":0`, `"id":"[a-z]+[-_][^"]+"`: `"id":"ID"`, `"created_at":"\d{4}-[^"]+Z"`: `"created_at":"TIME"`,
+			} {
+				got = regexp.MustCompile(pattern).ReplaceAllString(got, fixed)
+			}
+			if got != tc.want {
+				t.Errorf("answer\n%s\nwant\n%s", got, tc.want)
+			}
+		})
 	}
 }
 

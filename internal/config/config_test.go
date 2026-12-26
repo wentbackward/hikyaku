@@ -695,8 +695,8 @@ routes:
 	if g.Strategy != "sticky_least_loaded" {
 		t.Errorf("strategy default: got %q", g.Strategy)
 	}
-	if g.Affinity.MaxContentBytes != 2048 {
-		t.Errorf("max_content_bytes default: got %d", g.Affinity.MaxContentBytes)
+	if g.Affinity.Key != "session" || g.Affinity.MaxContentBytes != 0 {
+		t.Errorf("affinity default: got %+v", g.Affinity)
 	}
 	if g.HealthCheck.IntervalSeconds != 10 {
 		t.Errorf("health_check.interval_seconds default: got %d", g.HealthCheck.IntervalSeconds)
