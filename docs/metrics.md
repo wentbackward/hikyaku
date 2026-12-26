@@ -112,7 +112,7 @@ estimates them):
 |---|---|
 | `complete` | The upstream response was read to its end (every non-streamed response that was forwarded) |
 | `client_disconnect` | The client went away before the stream ended |
-| `upstream_error` | Reading the upstream stream failed (reset, truncated body, idle timeout, a [panic](security.md#faults-in-the-proxy) in the reader) |
+| `upstream_error` | Reading the upstream stream failed (reset, truncated body, idle timeout, a [panic](security.md#faults-in-the-proxy) while it was read or parsed) |
 | `stream_loop_abort` | Stream loop detection ended the stream; `LoopChannel` is `reasoning` or `content` |
 | `response_too_large` | The response went over a [decoded response cap](security.md#response-size-caps). Refused with a `502` (not streamed, or a declared length over the cap): no token counts. Cut off mid-stream: the counts it carried so far |
 

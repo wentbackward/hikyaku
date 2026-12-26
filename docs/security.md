@@ -192,15 +192,15 @@ A bug that makes the proxy panic ends the piece of work it happened in, not the 
 | `where` | What ends | What a caller sees |
 |---|---|---|
 | `request` | The request | The connection closes without a response (or in the middle of one) |
-| `response_reader` | The response being read or parsed; it counts as [the backend's failure](configuration.md#health-signals) | `502`, or a stream that breaks off |
-| `response` | Processing one response | `502`; a stream that has ended is still metered and accounted for |
+| `response_reader` | Reading or decoding a backend's response; it counts as [the backend's failure](configuration.md#health-signals) | `502`, or a stream that breaks off |
+| `response` | Parsing or accounting for one response; it does not count against the backend | `502`, or a stream that breaks off; a stream is metered with the usage it carried so far |
 | `usage_observer` | The embedder's usage callback | `502`, so nothing is served unmetered; a stream has already been passed on |
 | `capture`, `loop_sample` | One debugging file | Nothing |
 | `balancer_monitor` | One backend's monitor, which starts again after its interval (at least 5 seconds); the backend keeps its last known state meanwhile | Nothing |
 | `reload` | One reload: the live configuration stays in use | Nothing |
 | `listener` | The process, on purpose: without its listener it must be restarted | The connection closes |
 
-What a request held (its place in the load balancer's count, its concurrency slot, its buffered bytes) is given back however it ends.
+What a request held (its place in the load balancer's count, its concurrency slot, its buffered bytes, the connection to the backend) is given back however it ends, and a stream that had begun is metered.
 
 **Some faults cannot be contained.** The Go runtime ends the process on an unrecoverable error: a concurrent map write, a stack overflow, memory exhaustion. So does a panic on a goroutine of a library or of an embedder. These can only be prevented (the race tests run every route setting on all three API formats under concurrent requests and reloads), so run the proxy under something that restarts it: `restart: unless-stopped` in Compose, `Restart=always` in systemd, a Kubernetes Deployment. When the process ends, every open connection closes and new ones are refused until it is back; clients must retry.
 

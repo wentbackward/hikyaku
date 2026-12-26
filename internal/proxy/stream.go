@@ -833,12 +833,23 @@ type readerPanicError struct{}
 func (readerPanicError) Error() string       { return "internal error while reading the response" }
 func (e readerPanicError) SafeError() string { return e.Error() }
 
+// impossibleCountError is the panic of a read that breaks io.Reader's
+// contract. Its text is fixed.
+type impossibleCountError struct{}
+
+func (impossibleCountError) Error() string {
+	return "the response's reader returned an impossible count"
+}
+func (e impossibleCountError) SafeError() string { return e.Error() }
+
 // containedBody turns a panic while rc is read into a readerPanicError, which
 // every later Read returns: rc's state is unknown by then, so it is not read
 // again. It goes around the upstream body, which the idle timeout's goroutine
 // reads (a panic there would end the process), and around the decoded one,
 // which the request's goroutine reads: with an error the response is closed,
-// metered and accounted for as usual, with a panic it would not be.
+// metered and accounted for as usual, with a panic it would not be. A count
+// outside the buffer is a panic too: whoever slices by it would panic instead,
+// outside of here.
 type containedBody struct {
 	io.ReadCloser
 	count contain.Count
@@ -849,7 +860,11 @@ func (b *containedBody) Read(p []byte) (n int, err error) {
 	if b.err != nil {
 		return 0, b.err
 	}
-	if !contain.Do(whereResponseReader, b.count, func() { n, err = b.ReadCloser.Read(p) }) {
+	if !contain.Do(whereResponseReader, b.count, func() {
+		if n, err = b.ReadCloser.Read(p); n < 0 || n > len(p) {
+			panic(impossibleCountError{})
+		}
+	}) {
 		b.err = readerPanicError{}
 		return 0, b.err
 	}
@@ -893,15 +908,15 @@ type interceptedBody struct {
 }
 
 // Read passes on the next bytes the parser has seen. A parser that panics
-// ends the stream like a reader that does: bytes it did not see would be
-// passed on unmetered.
+// ends the stream, since bytes it did not see would be passed on unmetered,
+// but as a fault of the proxy's (errProxyFault), not of the backend's.
 func (b *interceptedBody) Read(p []byte) (n int, err error) {
 	if b.parserPanicked {
-		return 0, readerPanicError{}
+		return 0, errProxyFault
 	}
-	if !contain.Do(whereResponseReader, b.count, func() { n, err = b.read(p) }) {
+	if !contain.Do(whereResponse, b.count, func() { n, err = b.read(p) }) {
 		b.parserPanicked = true
-		b.readErr = readerPanicError{}
+		b.readErr = errProxyFault
 		_ = b.closeUpstream()
 		return 0, b.readErr
 	}

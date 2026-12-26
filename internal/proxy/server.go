@@ -333,7 +333,7 @@ const (
 	// EndClientDisconnect: the client went away before the stream ended.
 	EndClientDisconnect EndReason = "client_disconnect"
 	// EndUpstreamError: reading the upstream stream failed (connection
-	// reset, truncated body, idle timeout).
+	// reset, truncated body, idle timeout), or a fault of the proxy ended it.
 	EndUpstreamError EndReason = "upstream_error"
 	// EndStreamLoopAbort: stream loop detection ended the stream and closed
 	// the upstream request; LoopChannel names the channel that tripped.
@@ -420,6 +420,8 @@ func classifyErrorResponse(err error, clientGone bool) backendOutcome {
 //     header (the 502 path).
 //   - A timeout is not: a backend that sends nothing for timeout_seconds is
 //     busy, not broken, the rule for every timeout.
+//   - Neither is a fault of the proxy (a parser that panicked): one caller's
+//     content must not mark a backend unhealthy for all.
 //   - A client that went away (the request context canceled, or the write
 //     to the client failed) is not the backend's doing.
 func classifyStreamEnd(end EndReason, readErr error) backendOutcome {
@@ -429,7 +431,7 @@ func classifyStreamEnd(end EndReason, readErr error) backendOutcome {
 	case EndResponseTooLarge:
 		return outcomeFailure
 	case EndUpstreamError:
-		if isTimeoutErr(readErr) {
+		if isTimeoutErr(readErr) || errors.Is(readErr, errProxyFault) {
 			return outcomeNeutral
 		}
 		return outcomeFailure
@@ -1357,8 +1359,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 // loop sampler "loop_sample" and cmd/hikyaku its own).
 const (
 	whereRequest        = "request"         // the request's own goroutine
-	whereResponse       = "response"        // reading, metering or accounting for a response
-	whereResponseReader = "response_reader" // reading or parsing the upstream's bytes
+	whereResponse       = "response"        // parsing, metering or accounting for a response
+	whereResponseReader = "response_reader" // reading or decoding the upstream's bytes
 	whereUsageObserver  = "usage_observer"
 	whereCapture        = "capture"
 	whereReload         = "reload"
@@ -1387,7 +1389,8 @@ type heldRequest struct {
 	bytes     int64
 	ctx       context.Context // for metrics; set by start
 	t0        time.Time
-	sent      bool // handed to the reverse proxy
+	sent      bool           // handed to the reverse proxy
+	resp      *http.Response // the upstream's response, once there is one; its Body is what closes it
 	done      bool
 }
 
@@ -1411,49 +1414,58 @@ func (h *heldRequest) start(ctx context.Context, t0 time.Time) {
 	h.s.metrics.ActiveRequests.Add(ctx, 1, telemetry.BackendAttrs(h.backendID, h.model))
 }
 
-// release gives back the buffered bytes and the active request, once.
-func (h *heldRequest) release() (first bool) {
+// settle gives everything back, once: first the count that steers traffic,
+// through balance, then (even if balance panics) the buffered bytes and the
+// active request.
+func (h *heldRequest) settle(balance func()) (first bool) {
 	if h.done {
 		return false
 	}
 	h.done = true
-	h.s.bufferedBytes.Add(-h.bytes)
-	if h.ctx != nil {
-		h.s.metrics.RequestBodyBytesBuffered.Record(h.ctx, float64(h.s.bufferedBytes.Load()))
-		h.s.metrics.ActiveRequests.Add(h.ctx, -1, telemetry.BackendAttrs(h.backendID, h.model))
+	defer func() {
+		h.s.bufferedBytes.Add(-h.bytes)
+		if h.ctx != nil {
+			h.s.metrics.RequestBodyBytesBuffered.Record(h.ctx, float64(h.s.bufferedBytes.Load()))
+			h.s.metrics.ActiveRequests.Add(h.ctx, -1, telemetry.BackendAttrs(h.backendID, h.model))
+		}
+	}()
+	if h.bal != nil && h.backendID != "" {
+		balance()
 	}
 	return true
 }
 
-// complete gives everything back and accounts for the request: its duration
-// and count under status, and outcome with the balancer. It returns the
+// complete gives everything back and accounts for the request: its outcome
+// with the balancer, and its duration and count under status. It returns the
 // request's duration in seconds.
 func (h *heldRequest) complete(status string, outcome backendOutcome) (elapsed float64) {
 	elapsed = time.Since(h.t0).Seconds()
-	if !h.release() {
-		return elapsed
-	}
-	// First the count that steers traffic: nothing after it can keep it.
-	if h.bal != nil {
+	if h.settle(func() {
 		h.bal.CompleteAndDecr(h.backendID, outcome == outcomeSuccess, outcome == outcomeNeutral, 0)
+	}) {
+		h.s.metrics.RequestDuration.Record(h.ctx, elapsed, telemetry.Attrs(h.backendID, h.model, status))
+		h.s.metrics.RequestsTotal.Add(h.ctx, 1, telemetry.Attrs(h.backendID, h.model, status))
 	}
-	h.s.metrics.RequestDuration.Record(h.ctx, elapsed, telemetry.Attrs(h.backendID, h.model, status))
-	h.s.metrics.RequestsTotal.Add(h.ctx, 1, telemetry.Attrs(h.backendID, h.model, status))
 	return elapsed
 }
 
-// abandon gives back what a request still holds when it ended without
-// complete: refused before it was sent, aborted, or by a panic. It counts
+// abandon ends a request that did not reach complete: refused before it was
+// sent, aborted, or ended by a panic. A response that is still open is closed
+// first: the reverse proxy does not close it when writing to the client
+// panics, and closing a stream is what meters it, completes the request and
+// lets the upstream go. What is then still held is given back, counting
 // neither for nor against the backend.
 func (h *heldRequest) abandon() {
-	if !h.release() || h.bal == nil || h.backendID == "" {
-		return
+	defer h.settle(func() {
+		if h.sent {
+			h.bal.CompleteAndDecr(h.backendID, false, true, 0)
+		} else {
+			h.bal.Withdraw(h.backendID)
+		}
+	})
+	if !h.done && h.resp != nil {
+		_ = h.resp.Body.Close()
 	}
-	if !h.sent {
-		h.bal.Withdraw(h.backendID)
-		return
-	}
-	h.bal.CompleteAndDecr(h.backendID, false, true, 0)
 }
 
 // ── Capture helpers ──────────────────────────────────────────────────────────
@@ -1909,6 +1921,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 	logVirtual, logReal := logModels(st.cfg, virtualModel, realModel) // caller text only if a configured route
 	count := s.metrics.PanicRecovered
 	modify := func(resp *http.Response) error {
+		held.resp = resp
 		statusStr := fmt.Sprintf("%d", resp.StatusCode)
 		// Moonshot reports the cache-write split by lifetime only in the
 		// response headers of its OpenAI-lane API; read them before the body
@@ -2012,7 +2025,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					step := func(f func()) { contain.DoInRequest(whereResponse, count, f) }
 					var capErr *responseTooLargeError
 					if errors.As(readErr, &capErr) {
-						tooLarge(capErr, true)
+						step(func() { tooLarge(capErr, true) })
 					}
 					var counts usageCounts
 					var trip *loopTrip
