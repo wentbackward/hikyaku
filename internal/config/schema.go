@@ -111,6 +111,9 @@ type Setting struct {
 	Reloadable bool `json:"reloadable"`
 	// Secret: the value is or may hold a credential. It must not be shown.
 	Secret bool `json:"secret,omitempty"`
+	// MayHoldLogin: the value is a URL that may contain user:password@. Show
+	// it without that part, as SafeURL does.
+	MayHoldLogin bool `json:"may_hold_login,omitempty"`
 	// NoEffect: this build accepts the setting and ignores it.
 	NoEffect bool `json:"no_effect,omitempty"`
 	// Hardened says how the hardened build differs for this setting. It is
@@ -182,8 +185,8 @@ func (w *schemaWalk) setting(path string, typ reflect.Type, def reflect.Value, i
 	}
 	s := Setting{
 		Path: path, Description: i.text, AlsoAccepts: i.alsoAccepts, Required: i.required, DefaultNote: i.defaultNote,
-		Values: slices.Clone(i.values), Min: i.min, Max: i.max, Exclusive: i.exclusive, Enforced: i.enforced,
-		Ref: i.ref, Secret: i.secret, InheritsFrom: inheritedFrom(path),
+		Values: slices.Clone(i.values), Min: cloneLimit(i.min), Max: cloneLimit(i.max), Exclusive: i.exclusive, Enforced: i.enforced,
+		Ref: i.ref, Secret: i.secret, MayHoldLogin: i.mayHoldLogin, InheritsFrom: inheritedFrom(path),
 		NoEffect: in.noEffect || i.noEffect || slices.Contains(ignoredSettings, path),
 		Hardened: i.hardened,
 	}
@@ -193,7 +196,7 @@ func (w *schemaWalk) setting(path string, typ reflect.Type, def reflect.Value, i
 	if w.hardened {
 		s.NoEffect = s.NoEffect || i.hardenedIgnores
 		if i.hardenedMax != nil {
-			s.Max = i.hardenedMax
+			s.Max = cloneLimit(i.hardenedMax)
 		}
 	} else {
 		s.NoEffect = s.NoEffect || i.inspectIgnores
@@ -246,6 +249,13 @@ func (w *schemaWalk) setting(path string, typ reflect.Type, def reflect.Value, i
 			!w.explicitZero[path] && s.Default != nil && !def.IsZero()
 	}
 	w.settings[at] = s
+}
+
+func cloneLimit(n *float64) *float64 {
+	if n == nil {
+		return nil
+	}
+	return limit(*n)
 }
 
 // defaultValue is v as the value of Setting.Default; nil for no default.

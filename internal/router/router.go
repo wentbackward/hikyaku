@@ -4,18 +4,10 @@ package router
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/wentbackward/hikyaku/internal/config"
 )
-
-// samplingKeys is the set of parameters that may be overridden by route profiles.
-var samplingKeys = map[string]bool{
-	"temperature": true, "top_p": true, "top_k": true,
-	"max_tokens": true, "max_completion_tokens": true,
-	"presence_penalty":  true,
-	"frequency_penalty": true, "seed": true, "stop": true,
-	"enable_thinking": true, "thinking_budget": true,
-}
 
 // Resolution is the output of routing: a concrete backend, the real model
 // name to send upstream, and the merged sampling parameters.
@@ -131,7 +123,7 @@ func mergeParams(defaults, body, clamp map[string]interface{}) map[string]interf
 		out[k] = config.CloneValue(v)
 	}
 	for k, v := range body {
-		if samplingKeys[k] {
+		if slices.Contains(config.SamplingKeys, k) {
 			out[k] = v
 		}
 	}

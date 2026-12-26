@@ -325,3 +325,18 @@ routes:
 		t.Errorf("real model for alias without real_model = %q, want canonical \"bare\"", res.RealModel)
 	}
 }
+
+// The schema tells operators which defaults a caller can override. It takes
+// the list from config.SamplingKeys, so that has to be the router's.
+func TestMergeParams_CallerOverridesOnlySamplingKeys(t *testing.T) {
+	for _, key := range append([]string{"min_p"}, config.SamplingKeys...) {
+		got := mergeParams(map[string]interface{}{key: "route"}, map[string]interface{}{key: "caller"}, nil)[key]
+		want := "caller"
+		if key == "min_p" {
+			want = "route"
+		}
+		if got != want {
+			t.Errorf("%s: the %v's value is sent, want the %s's", key, got, want)
+		}
+	}
+}

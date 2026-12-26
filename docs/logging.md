@@ -139,7 +139,7 @@ Records flow through OpenTelemetry:
 ```yaml
 journal:
   enabled: true
-  otlp_endpoint: ""              # e.g. "http://otel-collector:4318"
+  otlp_endpoint: ""              # e.g. "otel-collector:4318", no scheme
 ```
 
 When `otlp_endpoint` is empty, only stdout. When set, records flow to both stdout and the collector.

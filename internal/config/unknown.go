@@ -1,9 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,8 +57,8 @@ func (e *UnknownSettingsError) Error() string {
 	return "unknown settings: " + strings.Join(list, ", ")
 }
 
-// SafeError is Error with every name that does not look like a setting shown
-// as its length.
+// SafeError is Error with every name that is not close to a setting's shown as
+// its length.
 func (e *UnknownSettingsError) SafeError() string { return "unknown settings: " + e.log }
 
 // UnknownSettings returns the unknown settings of the document, which have no
@@ -83,15 +86,60 @@ func findUnknownSettings(document string) *UnknownSettingsError {
 	return &UnknownSettingsError{Settings: w.found, log: strings.Join(w.log, ", ")}
 }
 
+// hasMoreDocuments reports whether the YAML text has anything but comments
+// after its first document, readable or not.
+func hasMoreDocuments(text string) bool {
+	d := yaml.NewDecoder(strings.NewReader(text))
+	var doc yaml.Node
+	if d.Decode(&doc) != nil {
+		return false // the loader reports what is wrong
+	}
+	for {
+		var more yaml.Node
+		err := d.Decode(&more)
+		switch {
+		case errors.Is(err, io.EOF):
+			return false
+		case err != nil || len(more.Content) > 0 && more.Content[0].ShortTag() != "!!null":
+			return true
+		}
+	}
+}
+
 // place is a path in the document, in full and as a log line may show it.
 type place struct{ path, log string }
 
-var (
-	plainName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	// settingName is what a misspelled setting looks like. No digits: a key
-	// or token in the wrong place nearly always has some.
-	settingName = regexp.MustCompile(`^[A-Za-z_-]{1,40}$`)
-)
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// settingNames are the names of all settings, whatever block they are in.
+var settingNames = func() []string {
+	var names []string
+	for typ := range settingInfo {
+		for _, f := range yamlFields(typ) {
+			names = append(names, f.key)
+		}
+	}
+	return names
+}()
+
+// likeSetting reports whether name is a setting's, or at most two typing
+// errors away from one. Any other name may be a value in the wrong place, a
+// password even, and is not logged.
+func likeSetting(name string) bool {
+	return slices.ContainsFunc(settingNames, func(s string) bool { return typos(name, s, 2) })
+}
+
+// typos reports whether a becomes b with at most n characters added, removed
+// or replaced.
+func typos(a, b string, n int) bool {
+	for a != "" && b != "" && a[0] == b[0] {
+		a, b = a[1:], b[1:]
+	}
+	if a == "" || b == "" {
+		return len(a)+len(b) <= n
+	}
+	return n > 0 && (typos(a[1:], b, n-1) || typos(a, b[1:], n-1) || typos(a[1:], b[1:], n-1))
+}
 
 // in returns the place of name in p. The names of backends, routes and groups
 // are logged as they are, as everywhere.
@@ -105,7 +153,7 @@ func (p place) in(name string) place {
 // unknown returns the place of the unknown setting name in p.
 func (p place) unknown(name string) place {
 	out := p.in(name)
-	if !settingName.MatchString(name) {
+	if !likeSetting(name) {
 		out.log = joinPath(p.log, fmt.Sprintf("<name len=%d>", len(name)))
 	}
 	return out
@@ -153,9 +201,26 @@ func (w *unknownWalk) value(n *yaml.Node, typ reflect.Type, at place) {
 			}
 		case yaml.MappingNode: // a map, or the map form of backends and routes
 			for i := 0; i+1 < len(n.Content); i += 2 {
+				// The map form has no merge keys: the loader reads one as a name.
+				if typ.Kind() == reflect.Map && isMergeKey(n.Content[i]) {
+					w.merged(n.Content[i+1], typ, at)
+					continue
+				}
 				w.value(n.Content[i+1], typ.Elem(), at.in(n.Content[i].Value))
 			}
 		}
+	}
+}
+
+// merged checks the mapping, or the sequence of mappings, of a merge key in a
+// mapping that the decoder reads as typ.
+func (w *unknownWalk) merged(n *yaml.Node, typ reflect.Type, at place) {
+	mappings := []*yaml.Node{n}
+	if n = resolveAlias(n); n.Kind == yaml.SequenceNode {
+		mappings = n.Content
+	}
+	for _, m := range mappings {
+		w.value(m, typ, at)
 	}
 }
 
@@ -167,13 +232,7 @@ next:
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		if isMergeKey(k) {
-			merged := []*yaml.Node{v}
-			if v = resolveAlias(v); v.Kind == yaml.SequenceNode {
-				merged = v.Content
-			}
-			for _, m := range merged {
-				w.value(m, typ, at)
-			}
+			w.merged(v, typ, at)
 			continue
 		}
 		name := resolveAlias(k).Value

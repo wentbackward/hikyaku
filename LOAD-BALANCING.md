@@ -417,7 +417,7 @@ Combines scraped metrics (KV cache %, running/queued requests), local in-flight 
 
 ### Graduated recovery
 
-When a backend comes back online, it enters a ramp-up phase (`ramp_up_seconds`, default 60s). During ramp-up:
+With `sticky_least_loaded`, and only while health checks, metrics scraping and alive checks are all off, a backend that comes back enters a ramp-up phase (`ramp_up_seconds`, default 60s). With any of them on (health checks are by default) there is none: a successful check ends it at once. During ramp-up:
 - Existing affinity pins are honored (sessions resume)
 - New affinity pins are declined (give the backend time to warm its KV cache)
 - After ramp-up expires, the backend is fully restored

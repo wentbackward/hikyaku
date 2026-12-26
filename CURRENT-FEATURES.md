@@ -27,7 +27,7 @@
 - **Ground-truth health** — real request outcomes drive health state (3 strikes → unhealthy)
 - **Oscillation prevention** — probe failures ignored if a real request succeeded within 60s (`LastSuccessAt`)
 - **Innocent until proven guilty** — backends with in-flight requests immune to probe demotion
-- **Graduated recovery** — ramp-up phase on recovery, affinity-aware (no new pins during warm-up)
+- **Graduated recovery** — ramp-up phase on recovery when health, metrics and alive checks are all off, affinity-aware (no new pins during warm-up)
 - **Failover migration** — pin invalidated on connection error or 5xx, backend excluded for 10s cooldown
 - **Timeout tolerance** — timeouts don't trigger cooldown or health penalty (backend busy, not dead). Applies to both streaming and non-streaming paths.
 - **Last-resort routing** — when all backends unhealthy, force-include first backend rather than 503

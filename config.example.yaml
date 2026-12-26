@@ -36,7 +36,7 @@ telemetry:
 
 journal:
   enabled: false
-  otlp_endpoint: ""   # e.g. "http://otel-collector:4318"
+  otlp_endpoint: ""   # e.g. "otel-collector:4318", no scheme
 
 # Full request/response capture, armed by SIGUSR1 for a bounded window.
 # Disabled unless both enabled: true AND output_folder are set — there is no

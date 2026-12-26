@@ -9,8 +9,9 @@ the code.
 A setting that does not exist (a misspelled one, for example) has no effect. The
 proxy names every such setting with its line in one warning at startup and on
 each reload: `settings that do not exist are ignored: server.prot (line 3)`. A
-name that does not look like a setting, because it holds a digit for example, is
-shown as its length only. Inside `stream_loop_detection` an unknown setting is an
+name that is not close to a setting's is shown as its length only, because it
+could be a misplaced secret. Only the first YAML document of the file is read;
+the proxy warns about anything after it. Inside `stream_loop_detection` an unknown setting is an
 error. An embedding program can
 [refuse all of them](#embedding-the-schema-and-strict-settings).
 
@@ -355,10 +356,10 @@ Both appear in `/v1/models`. Switching models in your client UI changes behaviou
 
 ### Parameter merge order
 
-Parameters are applied in three layers: `defaults < caller < clamp`.
+Parameters are applied in three layers: `defaults < caller < clamp`. The caller's layer has only the sampling keys below. Any other parameter in `defaults` (`min_p`, for example) **replaces** the caller's value, as if it were in `clamp`.
 
 1. **Defaults** — applied if the caller doesn't specify a value
-2. **Caller** — values from the request body (only sampling keys: `temperature`, `top_p`, `top_k`, `max_tokens`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `enable_thinking`, `thinking_budget`)
+2. **Caller** — values from the request body (only sampling keys: `temperature`, `top_p`, `top_k`, `max_tokens`, `max_completion_tokens`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `enable_thinking`, `thinking_budget`)
 3. **Clamp** — always wins; caller cannot override these
 
 ### Auto-routing
@@ -433,7 +434,7 @@ Every request gets its own copy of the values in `defaults`, `clamp` and `inject
 
 **`defaults` / `clamp` vs `inject`**
 
-`defaults` and `clamp` operate on the sampling-keys whitelist at the top level (and run first). `inject` is for everything else (and runs after). For sampling keys, prefer `clamp`. For non-sampling keys, use `inject`. There's no enforcement preventing overlap; injecting the same sampling key the route also clamps will resolve to the inject value (route still wins, just via a different mechanism).
+`defaults` and `clamp` set top-level parameters (and run first); only for the sampling keys does a caller's value win over `defaults`. `inject` is for everything else (and runs after). For sampling keys, prefer `clamp`. For non-sampling keys, use `inject`. There's no enforcement preventing overlap; injecting the same sampling key the route also clamps will resolve to the inject value (route still wins, just via a different mechanism).
 
 ### Outbound header manipulation
 
@@ -541,7 +542,7 @@ groups:
       enabled: auto                # auto | true | false
       interval_seconds: 5
       path: /metrics
-      stale_threshold_seconds: 30
+      stale_threshold_seconds: 30  # sticky_least_loaded only; least_loaded always uses 30
     monitoring:                    # per-group override of global load_balancing
       recovery:
         retry_delay_seconds: 60
@@ -638,9 +639,9 @@ During the cooldown window, the failing backend is excluded from new affinity pi
 
 #### Graduated recovery
 
-When a backend recovers (any success resets the failure counter), it enters a ramp-up phase (`ramp_up_seconds`, default 60s). During ramp-up:
+With `sticky_least_loaded`, and only while health checks, metrics scraping and alive checks are all off, a backend that recovers enters a ramp-up phase (`ramp_up_seconds`, default 60s). With any of them on (health checks are by default) there is none: a successful check ends it at once. During ramp-up:
 - Existing affinity pins to this backend are honored
-- New affinity pins are declined — the backend only receives traffic from existing sessions
+- New affinity pins are declined while another backend can take them — the backend only receives traffic from existing sessions
 - This gives the backend time to warm its KV cache without absorbing new sessions prematurely
 
 A `retry_delay_seconds` (default 30s) prevents hammering a dead backend with rapid re-probes.
@@ -677,7 +678,7 @@ load_balancing:                        # global defaults (alive is per-group)
     scrape_timeout_seconds: 3
   recovery:
     retry_delay_seconds: 30            # cooldown before retrying unhealthy backends
-    ramp_up_seconds: 60                # ramp-up phase after recovery
+    ramp_up_seconds: 60                # ramp-up after recovery, only with all checks off
 
 groups:
   my-group:
@@ -706,7 +707,7 @@ Defenders are configured at the top level (not under `server:`) — see
 
 #### Metrics retry
 
-If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). This needs health checks on: with `health_check.enabled: false`, a failed first scrape is not retried. When it becomes available, the proxy seamlessly transitions to full scraping — no restart required.
+If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). This needs health checks on: with `health_check.enabled: false`, a failed first scrape is not retried. When it becomes available, the proxy transitions to scraping, every 5 seconds whatever `metrics_scrape.interval_seconds` says — no restart required.
 
 ### Request defenders
 
@@ -920,7 +921,7 @@ telemetry:
 ```yaml
 journal:
   enabled: true
-  otlp_endpoint: ""              # optional — e.g. "http://otel-collector:4318"
+  otlp_endpoint: ""              # optional — e.g. "otel-collector:4318", no scheme
 ```
 
 See [Logging](logging.md) for details.
@@ -964,7 +965,7 @@ Per-backend `max_concurrency` limits belong to the config that set them: a reque
 - `Rules` holds the rules between settings as text, each with the settings it is about. Only `ParseConfig` (and `ValidateListenPolicy`, for the listeners) checks them: a value the schema allows can still be refused.
 - `Version` changes when anything in the schema does. `Hardened` names the build, and `Setting.Hardened` says what differs there.
 
-`hikyaku.LoadConfig`, `ParseConfig` and `ParseConfigWithLookup` take `hikyaku.WithStrictSettings()`: a config with a setting that does not exist is then refused with a `*hikyaku.UnknownSettingsError`, whose `Settings` lists the path and line of each one. Without it the config loads, and `Config.UnknownSettings()` returns the same list. Log the error through `hikyaku.SafeErr`: a misplaced secret could be one of the names.
+`hikyaku.LoadConfig`, `ParseConfig` and `ParseConfigWithLookup` take `hikyaku.WithStrictSettings()`: a config with a setting that does not exist is then refused with a `*hikyaku.UnknownSettingsError`, whose `Settings` lists the path and line of each one. So is a config with something in a second YAML document. Without it the config loads, and `Config.UnknownSettings()` returns the same list. Log the error through `hikyaku.SafeErr`: a misplaced secret could be one of the names.
 
 ### Embedding: checked reloads and generation admission
 

@@ -23,6 +23,10 @@ var envVarRe = regexp.MustCompile(`\$\{([^}]+)\}`)
 // file — so it is reported explicitly rather than loaded as "no backends".
 var ErrEmptyDocument = errorf("empty document (no YAML content)")
 
+// ErrMultipleDocuments is returned in strict mode for a config with something in
+// a YAML document after the first one, which the loader does not read.
+var ErrMultipleDocuments = errorf("more than one YAML document: only the first is read")
+
 // ErrNilLookup is returned by ParseWithLookup when it is given no resolver.
 var ErrNilLookup = errorf("config: nil ${NAME} lookup function")
 
@@ -255,7 +259,7 @@ func CloneValue(v interface{}) interface{} {
 
 type JournalConfig struct {
 	Enabled      bool   `yaml:"enabled"`
-	OTLPEndpoint string `yaml:"otlp_endpoint"` // optional — e.g. "http://otel-collector:4318"
+	OTLPEndpoint string `yaml:"otlp_endpoint"` // optional — e.g. "otel-collector:4318"
 }
 
 // SigMessageCaptureConfig configures the SIGUSR1-armed full-body capture mode.
@@ -338,6 +342,10 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 	if unknown != nil && o.strict {
 		return nil, unknown
 	}
+	multiple := hasMoreDocuments(expanded)
+	if multiple && o.strict {
+		return nil, ErrMultipleDocuments
+	}
 
 	// Normalize map-formatted backends/routes to list format.
 	// Allows: backends: {foo: {type: openai, ...}}  →  backends: [{id: foo, type: openai, ...}]
@@ -375,6 +383,9 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 	if unknown != nil {
 		cfg.unknown = unknown.Settings
 		cfg.warnings = append(cfg.warnings, "settings that do not exist are ignored: "+unknown.log)
+	}
+	if multiple {
+		cfg.warnings = append(cfg.warnings, "what follows the first YAML document is ignored")
 	}
 	deprecateLoopDetection(&cfg)
 	warnIgnoredAcceptEncoding(&cfg)

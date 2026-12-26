@@ -470,6 +470,9 @@ func TestSchema_MarksSecrets(t *testing.T) {
 		if want := named || strings.HasSuffix(s.Path, ".headers.add"); s.Secret != want {
 			t.Errorf("%s: secret = %v, want %v", s.Path, s.Secret, want)
 		}
+		if want := strings.HasSuffix(s.Path, "_url"); s.MayHoldLogin != want {
+			t.Errorf("%s: may hold a login = %v, want %v", s.Path, s.MayHoldLogin, want)
+		}
 	}
 }
 
@@ -535,8 +538,22 @@ func TestSchema_VersionAndJSON(t *testing.T) {
 		}
 	}
 	// A caller may change its copy.
-	s.Settings[0].Path = "changed"
-	if CurrentSchema().Settings[0].Path == "changed" {
+	for i := range s.Settings {
+		c := &s.Settings[i]
+		c.Path = "changed"
+		for _, limit := range []*float64{c.Min, c.Max} {
+			if limit != nil {
+				*limit = -1
+			}
+		}
+		for j := range c.Values {
+			c.Values[j] = "changed"
+		}
+	}
+	for _, r := range s.Rules {
+		r.Settings[0] = "changed"
+	}
+	if after, _ := json.Marshal(CurrentSchema()); !bytes.Equal(after, raw) {
 		t.Error("CurrentSchema returns shared memory")
 	}
 }

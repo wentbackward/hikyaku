@@ -186,7 +186,7 @@ Instead of pinning a route to a single backend, use `backend_group:` to spread t
 
 **Innocent until proven guilty.** Backends with active requests are immune to probe-based demotion. Long generations won't trigger false positives.
 
-**Graduated recovery.** Backends recover gently: ramp-up phase honors existing pins but declines new ones, giving time to warm the KV cache.
+**Graduated recovery.** With health, metrics and alive checks all off, backends recover gently: a ramp-up phase honors existing pins but declines new ones, giving time to warm the KV cache.
 
 See [Configuration → Load Balancing](docs/configuration.md#load-balancing) for the full reference and [LOAD-BALANCING.md](LOAD-BALANCING.md) for the design specification.
 
@@ -207,7 +207,7 @@ Three layers merge per route, in priority order:
 ```
 
 - **`defaults`** — applied if the caller didn't set the key. *"My preferred defaults."*
-- **caller** — the request body's own values override `defaults`. *"Let clients tune it."*
+- **caller** — the request body's own values override `defaults`, for the [sampling keys](docs/configuration.md#parameter-merge-order) only; any other key in `defaults` replaces the caller's. *"Let clients tune it."*
 - **`clamp`** — applied unconditionally, overriding both. *"This is non-negotiable."*
 
 Use `clamp` sparingly — it's useful for "always on / always off" guarantees like thinking mode, a ceiling on `max_tokens`, or pinning `temperature` for reproducibility.

@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/wentbackward/hikyaku/internal/capture"
 	"github.com/wentbackward/hikyaku/internal/logger"
@@ -21,7 +22,10 @@ type info struct {
 	enforced    bool
 	ref         string
 	secret      bool
-	noEffect    bool
+
+	mayHoldLogin bool
+
+	noEffect bool
 
 	hardened        string   // how the hardened build differs
 	hardenedIgnores bool     // no effect in the hardened build
@@ -38,6 +42,13 @@ var (
 	minTLSVersions = []string{"1.2", "1.3"}
 	loopModes      = []string{StreamLoopAbort, StreamLoopShadow, StreamLoopOff}
 )
+
+// SamplingKeys are the request parameters that a caller can override in a
+// route's defaults.
+var SamplingKeys = []string{
+	"temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens", "presence_penalty", "frequency_penalty",
+	"seed", "stop", "enable_thinking", "thinking_budget",
+}
 
 // refusedSettings are the places where validate refuses a setting that its
 // type has: the schema leaves them out.
@@ -116,7 +127,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 	reflect.TypeOf(JournalConfig{}): {
 		"enabled": {text: "Write the journal. In the default build a record includes the start of the system and user text.",
 			hardened: "The records hold no prompt text."},
-		"otlp_endpoint": {text: "OTLP/HTTP log collector that also gets the records, without TLS. Empty: the log only."},
+		"otlp_endpoint": {text: "OTLP/HTTP log collector that also gets the records, as host:port without a scheme. The connection has no TLS. Empty: the log only. With another form the proxy does not start while the journal is enabled."},
 	},
 	reflect.TypeOf(SigMessageCaptureConfig{}): {
 		"enabled":       {text: "Allow capture. It also needs output_folder, and records nothing until SIGUSR1."},
@@ -135,7 +146,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(ZeroContentDetectionConfig{}): {
 		"enabled":                {text: "Turn the check on. A zero_content_detection block without it turns the check off, on a route too."},
-		"min_user_content_chars": {text: "A last user message with fewer characters counts as almost empty.", min: limit(0)},
+		"min_user_content_chars": {text: "A last user message with fewer bytes counts as almost empty.", min: limit(0)},
 		"min_total_input_tokens": {text: "Estimated size of the whole request, in tokens, from which it is refused.", min: limit(0)},
 		"action": {text: "What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off.",
 			values: []string{"refuse_400", "inject_minimal_response"}},
@@ -186,7 +197,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(RecoveryConfig{}): {
 		"retry_delay_seconds": {text: "Seconds before an unhealthy backend is tried again.", min: limit(0)},
-		"ramp_up_seconds":     {text: "Seconds after its recovery in which a backend gets no new sessions.", min: limit(0)},
+		"ramp_up_seconds":     {text: "Seconds after its recovery in which a backend gets no new sessions while another one can take them. Works only with strategy sticky_least_loaded, and only while health_check, metrics_scrape and alive checks are all off: any successful check ends it.", min: limit(0)},
 	},
 	reflect.TypeOf(AliveConfig{}): {
 		"enabled":          {text: onOff + "false keeps the probes but does not run them.", values: []string{"true", "false"}},
@@ -204,7 +215,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"id": {text: "Name of the backend, used by routes and shown in logs and metrics. It needs {port} when ports is set.", required: true},
 		"type": {text: "Protocol the backend speaks. Callers of the same protocol reach it; the proxy does not translate.",
 			required: true, values: backendTypes, enforced: true},
-		"base_url": {text: "Address of the backend, with any version or path segments. It needs {port} when ports is set.", required: true,
+		"base_url": {text: "Address of the backend, with any version or path segments. It needs {port} when ports is set.", required: true, mayHoldLogin: true,
 			hardened: "An openai backend needs https://."},
 		"url_join": {text: "How a request's path is added to base_url: openai appends it, without repeating the prefix; rfc3986 replaces the path of base_url.",
 			values: urlJoins, enforced: true},
@@ -236,7 +247,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"backend_group":      {text: "Group that serves the route, instead of one backend.", ref: RefGroup},
 		"real_model":         {text: "Model name sent to the backend.", defaultNote: "virtual_model"},
 		"context_length":     {text: "Has no effect: the model list does not show it.", min: limit(0), noEffect: true},
-		"defaults":           {text: "Request parameters used when the caller does not send them."},
+		"defaults":           {text: "Request parameters used when the caller does not send them. The caller's own value counts only for " + strings.Join(SamplingKeys, ", ") + ". Any other parameter here replaces what the caller sends, as in clamp."},
 		"clamp":              {text: "Request parameters that replace what the caller sends."},
 		"auto_route":         {text: "Picks one of two other routes by the content of the request. This route's other settings are then not used."},
 		"system_prompt":      {text: "Changes the system prompt."},
@@ -285,9 +296,9 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(MetricsScrapeConfig{}): {
 		"enabled":                 {text: onOff + "auto is the same as true: when the metrics cannot be read, health checks are used and the metrics tried again. Any other value counts as false.", values: []string{"true", "false", "auto"}},
-		"interval_seconds":        {text: "Seconds between reads.", min: limit(0)},
+		"interval_seconds":        {text: "Seconds between reads. When the metrics could not be read at startup and can be later, it is 5 whatever is set.", min: limit(0)},
 		"path":                    {text: "Path of the metrics on the backend."},
-		"stale_threshold_seconds": {text: "Seconds after which metrics that were read are no longer used.", min: limit(0)},
+		"stale_threshold_seconds": {text: "Seconds after which metrics that were read are no longer used. Works only with strategy sticky_least_loaded: for least_loaded it is 30 whatever is set.", min: limit(0)},
 	},
 }
 

@@ -178,6 +178,9 @@ func docMeaning(s *Setting) string {
 	if s.Secret {
 		out += " **Secret.**"
 	}
+	if s.MayHoldLogin {
+		out += " **May hold a login** (user:password@)."
+	}
 	if s.Hardened != "" {
 		out += " *Hardened build:* " + s.Hardened
 	}

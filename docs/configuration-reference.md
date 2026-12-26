@@ -90,7 +90,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | restart | Write the journal. In the default build a record includes the start of the system and user text. *Hardened build:* The records hold no prompt text. |
-| `otlp_endpoint` | string |  |  | restart | OTLP/HTTP log collector that also gets the records, without TLS. Empty: the log only. |
+| `otlp_endpoint` | string |  |  | restart | OTLP/HTTP log collector that also gets the records, as host:port without a scheme. The connection has no TLS. Empty: the log only. With another form the proxy does not start while the journal is enabled. |
 
 ## `sig_message_capture`
 
@@ -113,7 +113,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
-| `min_user_content_chars` | integer | `10` | 0 or more; 0 is unset | yes | A last user message with fewer characters counts as almost empty. |
+| `min_user_content_chars` | integer | `10` | 0 or more; 0 is unset | yes | A last user message with fewer bytes counts as almost empty. |
 | `min_total_input_tokens` | integer | `2000` | 0 or more; 0 is unset | yes | Estimated size of the whole request, in tokens, from which it is refused. |
 | `action` | string | `refuse_400` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
 
@@ -191,7 +191,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `retry_delay_seconds` | integer | `30` | 0 or more; 0 is unset | yes | Seconds before an unhealthy backend is tried again. |
-| `ramp_up_seconds` | integer | `60` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions. |
+| `ramp_up_seconds` | integer | `60` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions while another one can take them. Works only with strategy sticky_least_loaded, and only while health_check, metrics_scrape and alive checks are all off: any successful check ends it. |
 
 ## `backends[]`
 
@@ -199,7 +199,7 @@ Every setting, generated from the code that loads it. How to use them is in
 |---|---|---|---|---|---|
 | `id` | string | *required* |  | yes | Name of the backend, used by routes and shown in logs and metrics. It needs {port} when ports is set. |
 | `type` | string | *required* | `openai`, `anthropic`, `ollama`; *checked* | yes | Protocol the backend speaks. Callers of the same protocol reach it; the proxy does not translate. |
-| `base_url` | string | *required* |  | yes | Address of the backend, with any version or path segments. It needs {port} when ports is set. *Hardened build:* An openai backend needs https://. |
+| `base_url` | string | *required* |  | yes | Address of the backend, with any version or path segments. It needs {port} when ports is set. **May hold a login** (user:password@). *Hardened build:* An openai backend needs https://. |
 | `url_join` | string | `openai` | `openai`, `rfc3986`; *checked* | yes | How a request's path is added to base_url: openai appends it, without repeating the prefix; rfc3986 replaces the path of base_url. |
 | `api_key` | string |  |  | yes | Key or token sent to the backend. Without it the backend gets no credential. **Secret.** |
 | `auth_type` | string | x-api-key for an anthropic backend, bearer for the others | `bearer`, `x-api-key` | yes | Header that carries api_key: Authorization: Bearer, or x-api-key. Any other value counts as bearer. |
@@ -234,7 +234,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
-| `min_user_content_chars` | integer |  | 0 or more | yes | A last user message with fewer characters counts as almost empty. |
+| `min_user_content_chars` | integer |  | 0 or more | yes | A last user message with fewer bytes counts as almost empty. |
 | `min_total_input_tokens` | integer |  | 0 or more | yes | Estimated size of the whole request, in tokens, from which it is refused. |
 | `action` | string |  | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
 
@@ -248,7 +248,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `backend_group` | string |  | a group | yes | Group that serves the route, instead of one backend. |
 | `real_model` | string | virtual_model |  | yes | Model name sent to the backend. |
 | `context_length` | integer | `0` | 0 or more | yes | Has no effect: the model list does not show it. |
-| `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. |
+| `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. The caller's own value counts only for temperature, top_p, top_k, max_tokens, max_completion_tokens, presence_penalty, frequency_penalty, seed, stop, enable_thinking, thinking_budget. Any other parameter here replaces what the caller sends, as in clamp. |
 | `clamp` | map of any value |  |  | yes | Request parameters that replace what the caller sends. |
 | `auto_route` | block |  |  | yes | Picks one of two other routes by the content of the request. This route's other settings are then not used. |
 | `system_prompt` | block |  |  | yes | Changes the system prompt. |
@@ -293,7 +293,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
-| `min_user_content_chars` | integer | from `defenders.zero_content_detection.min_user_content_chars` | 0 or more; 0 is unset | yes | A last user message with fewer characters counts as almost empty. |
+| `min_user_content_chars` | integer | from `defenders.zero_content_detection.min_user_content_chars` | 0 or more; 0 is unset | yes | A last user message with fewer bytes counts as almost empty. |
 | `min_total_input_tokens` | integer | from `defenders.zero_content_detection.min_total_input_tokens` | 0 or more; 0 is unset | yes | Estimated size of the whole request, in tokens, from which it is refused. |
 | `action` | string | from `defenders.zero_content_detection.action` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
 
@@ -377,9 +377,9 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | string | `false` | `true`, `false`, `auto` | yes | Written as true or false. auto is the same as true: when the metrics cannot be read, health checks are used and the metrics tried again. Any other value counts as false. |
-| `interval_seconds` | integer | `5` | 0 or more; 0 is unset | yes | Seconds between reads. |
+| `interval_seconds` | integer | `5` | 0 or more; 0 is unset | yes | Seconds between reads. When the metrics could not be read at startup and can be later, it is 5 whatever is set. |
 | `path` | string | `/metrics` |  | yes | Path of the metrics on the backend. |
-| `stale_threshold_seconds` | integer | `30` | 0 or more; 0 is unset | yes | Seconds after which metrics that were read are no longer used. |
+| `stale_threshold_seconds` | integer | `30` | 0 or more; 0 is unset | yes | Seconds after which metrics that were read are no longer used. Works only with strategy sticky_least_loaded: for least_loaded it is 30 whatever is set. |
 
 ## `groups.*.monitoring`
 
@@ -429,7 +429,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `retry_delay_seconds` | integer | from `load_balancing.recovery.retry_delay_seconds` | 0 or more; 0 is unset | yes | Seconds before an unhealthy backend is tried again. |
-| `ramp_up_seconds` | integer | from `load_balancing.recovery.ramp_up_seconds` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions. |
+| `ramp_up_seconds` | integer | from `load_balancing.recovery.ramp_up_seconds` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions while another one can take them. Works only with strategy sticky_least_loaded, and only while health_check, metrics_scrape and alive checks are all off: any successful check ends it. |
 
 ## Settings that need a restart
 
