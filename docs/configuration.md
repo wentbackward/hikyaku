@@ -401,9 +401,9 @@ The proxy translates `enable_thinking` and `thinking_budget` to the correct back
 | `anthropic` | `thinking.type: "enabled"` + `thinking.budget_tokens`; for `false`, nothing |
 | `ollama` | nothing, except for a `clamp` (below) |
 
-A `clamp` of `enable_thinking` also holds against the other names a caller can use: `thinking`, `chat_template_kwargs.enable_thinking` and, for Ollama, `think`. What contradicts the clamp is removed from the request. For Ollama, `enable_thinking: false` sends `think: false`.
+A `clamp` of `enable_thinking` also holds against these other names: `thinking`, `chat_template_kwargs.enable_thinking` and, for Ollama, `think`. What contradicts the clamp is removed from the request. It does not cover any other parameter by which a model may think more or less, such as `reasoning_effort` or `chat_template_kwargs.thinking`: clamp or `inject` those yourself. For Ollama, `enable_thinking: false` sends `think: false`.
 
-On an `anthropic` backend, `clamp: {enable_thinking: false}` means that the caller cannot turn thinking on. The model's own default then applies, and some models think by default. For a model that accepts it, turn thinking off with `clamp: {enable_thinking: false, thinking: {type: disabled}}`; other models answer that with a `400`.
+On an `anthropic` backend, `clamp: {enable_thinking: false}` means that the caller cannot turn thinking on. The model's own default then applies, and some models think by default. For a model that accepts it, turn thinking off with `clamp: {enable_thinking: false, thinking: {type: disabled}}`; other models answer that with a `400`. Claude Sonnet 5.5 takes `{type: between_tools}` instead.
 
 ### Per-route system prompt and body injection
 

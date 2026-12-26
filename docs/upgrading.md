@@ -5,7 +5,7 @@ still loads.
 
 ## Unreleased
 
-- **A `clamp` of `enable_thinking` holds under every name.** A caller's `thinking`
+- **A `clamp` of `enable_thinking` holds under other names too.** A caller's `thinking`
   (on all backends) or `think` (Ollama) that contradicts the clamp is removed; it
   was sent on. For Ollama, `clamp: {enable_thinking: false}` now sends
   `think: false`. On an `anthropic` backend the

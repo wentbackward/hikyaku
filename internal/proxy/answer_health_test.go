@@ -81,16 +81,38 @@ func TestAnswerHealth_CallersOwnErrors(t *testing.T) {
 }
 
 // failover_on_status_codes moves a session and keeps others off the backend for
-// some seconds. For an answer to one caller's own login it does neither.
+// some seconds. For an answer to one caller's own login it does neither; with
+// the backend's own key a listed status always does, a caller's error too.
 func TestAnswerHealth_FailoverCodes(t *testing.T) {
-	for _, login := range []bool{true, false} {
-		s, status, a, b := answerServer(t, login, `strategy: sticky_least_loaded, affinity: {key: first_user_message}, failover_on_status_codes: [429]`)
-		status.Store(http.StatusTooManyRequests)
-		for range 2 {
-			serveLogin(s, "/v1/messages", loginBody, loginOnly())
+	for _, code := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
+		for _, login := range []bool{true, false} {
+			s, status, a, b := answerServer(t, login, fmt.Sprintf(`strategy: sticky_least_loaded, affinity: {key: first_user_message}, failover_on_status_codes: [%d]`, code))
+			status.Store(int64(code))
+			for range 2 {
+				serveLogin(s, "/v1/messages", loginBody, loginOnly())
+			}
+			if stayed := len(a.seen()) == 2 || len(b.seen()) == 2; stayed != login {
+				t.Errorf("login %t, status %d: the session stayed: %t", login, code, stayed)
+			}
 		}
-		if stayed := len(a.seen()) == 2 || len(b.seen()) == 2; stayed != login {
-			t.Errorf("login %t: the session stayed: %t", login, stayed)
-		}
+	}
+}
+
+// A caller's error leaves nothing behind in the load by which the least loaded
+// backend is chosen: no failure, no timeout and no open request.
+func TestAnswerHealth_CallersErrorIsNotLoad(t *testing.T) {
+	s, status, a, _ := answerServer(t, true, "strategy: least_loaded")
+	bal := s.Balancer()
+	bal.Incr("b") // a is the least loaded
+	status.Store(http.StatusBadRequest)
+	serveLogin(s, "/v1/messages", loginBody, loginOnly())
+	if n := bal.TotalInFlight(); n != 1 {
+		t.Errorf("%d requests in flight, want the one on b", n)
+	}
+	bal.Incr("a")
+	bal.Incr("b") // one on a, two on b: a penalty on a would outweigh that
+	serveLogin(s, "/v1/messages", loginBody, loginOnly())
+	if n := len(a.seen()); n != 2 {
+		t.Errorf("a got %d requests of 2: the error counts as load", n)
 	}
 }
