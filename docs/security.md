@@ -59,7 +59,7 @@ Why identity rather than letting the transport negotiate gzip: the choice holds 
 
 ### Upstream credentials
 
-A caller's credentials never reach a backend. Before forwarding, the proxy removes every credential header from the caller's request — `Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization` and `Cookie` — and then sets only the backend's own `api_key`, in the header its lane uses (`auth_type`; see [configuration](configuration.md#authentication)). A backend without `api_key` receives no credential header at all. The client's copy of the shared `server.api_key` is consumed at the proxy and never forwarded.
+A caller's credentials do not reach a backend, with one exception that must be configured ([below](#the-callers-own-login)). Before forwarding, the proxy removes every credential header from the caller's request — `Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization` and `Cookie` — and then sets only the backend's own `api_key`, in the header its lane uses (`auth_type`; see [configuration](configuration.md#authentication)). A backend without `api_key` receives no credential header at all. The client's copy of the shared `server.api_key` is consumed at the proxy and never forwarded.
 
 The list is a denylist of the common credential headers. Other headers that can carry a credential (`X-Auth-Token`, `X-Amz-Security-Token`, a provider's custom header) pass through unless a `headers` `remove` rule drops them.
 
@@ -77,6 +77,18 @@ The request body is the one the proxy buffered and rewrote, sent with a `Content
 Capture files redact every credential header and `Set-Cookie`. The level-2 header log prints values only for an allowlist of protocol headers and every other header, credentials included, as its length ([what each level may contain](logging.md#what-each-level-may-contain)).
 
 **Upgrading:** backends without `api_key` no longer receive the caller's `Authorization` or API-key header. A deployment that relied on that passthrough sets the backend's `api_key`, or sends a static credential with `headers.add`.
+
+#### The caller's own login
+
+A backend with `forward_caller_authorization: true` receives the caller's `Authorization` header, for clients that sign in to the provider themselves ([configuration](configuration.md#forwarding-the-callers-own-login)). It is off by default, and everything else in this section still holds. What keeps the login in one place:
+
+- It goes only to the backend selected for that request. The setting and the address come from the same configuration, so a reload during the request cannot separate them. The proxy does not follow redirects.
+- It travels over `https://`, or stays on the machine (`http://` to a loopback address).
+- A request that `server.api_key` authenticated is never forwarded with its `Authorization`, also when a reload removes the key and turns the setting on while the request is read.
+- It is in no log, capture file, journal entry, metric or error text of the proxy. If the backend's answer quotes it, the caller gets the answer unchanged, and the log and the capture show `[redacted]`. The proxy does not look for it in the request body: a caller that writes its login into a prompt has it treated as prompt text.
+- An embedder's transport and capture filter receive the request with its headers, the login included.
+
+With this setting the proxy itself authenticates nobody: `server.api_key` must be empty.
 
 ### TLS with Tailscale
 
@@ -128,7 +140,7 @@ Startup refuses to bind plaintext on a non-loopback host unless one of condition
 
 A single shared bearer token in `server.api_key`. Clients send `Authorization: Bearer <token>`. Comparison is constant-time (`crypto/subtle.ConstantTimeCompare`) to avoid leaking the token via response timing.
 
-The client's `Authorization` header is consumed at the proxy and never forwarded to a backend (see [Upstream credentials](#upstream-credentials)).
+The client's `Authorization` header is consumed at the proxy and not forwarded to a backend (see [Upstream credentials](#upstream-credentials)).
 
 If `api_key` is empty, authentication is disabled entirely — any request is accepted. Only use this on a loopback-only bind or inside a fully trusted network.
 

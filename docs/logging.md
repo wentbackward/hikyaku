@@ -109,6 +109,8 @@ This ties request headers, body, transformation summary, and response together f
 [req] [abc12def] POST /v1/chat/completions model=my-fast→Qwen/Qwen3.5-9B backend=local url=http://gpu-server:8000/v1/chat/completions status=200 dur=1.234s stream=true end=complete
 ```
 
+`auth=` is the credential sent to the backend: `bearer` or `x-api-key` for its own `api_key`, `caller` for the caller's own login (`forward_caller_authorization`), or `none`.
+
 ### Example log output at L4
 
 ```
@@ -205,7 +207,7 @@ One file per request: `{YYYYMMDDTHHMMSS.sssZ}-{request_id}.json`, mode `0600`.
 - `resolved` is the body as sent to the backend (after defaults, caller overrides, clamp, and protocol-specific translation).
 - Streaming responses are captured as raw SSE bytes under `response.sse`; non-streaming responses are captured under `response.body`.
 - Per-response capture is capped at 5 MB; over-cap bodies set `response.truncated: true`.
-- Credential headers (`Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization`, `Cookie`) and `Set-Cookie` are redacted. (The level-2 header log goes further and prints every header off its protocol allowlist as its length; see [What each level may contain](#what-each-level-may-contain).)
+- Credential headers (`Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization`, `Cookie`) and `Set-Cookie` are redacted. A login sent on with `forward_caller_authorization` is also redacted where the backend's answer quotes it. (The level-2 header log goes further and prints every header off its protocol allowlist as its length; see [What each level may contain](#what-each-level-may-contain).)
 
 ### Programmatic arming and filters (embedders)
 

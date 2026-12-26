@@ -72,7 +72,7 @@ Multi-arch images (linux/amd64, linux/arm64) are built automatically by the rele
 | Config change | Reloads via SIGHUP? |
 |---|---|
 | `routes.*` — virtual models, real models, backends, defaults, clamp, auto-route | ✅ |
-| `backends.*` — URL, api_key, auth_type, timeout, max_concurrency, default flag | ✅ |
+| `backends.*` — URL, api_key, auth_type, forward_caller_authorization, timeout, max_concurrency, default flag | ✅ |
 | `server.log_level` / `LOG_LEVEL` | ✅ |
 | `server.passthrough_unrouted` | ✅ |
 | `server.allow_plaintext` | ✅ *policy check only* — accepted or rejected; the listener itself is not rebuilt |

@@ -113,7 +113,8 @@ Both formats produce identical results. If you specify an explicit `id` inside t
 - **`type`** — `openai`, `anthropic`, or `ollama`. Determines auth header format, stream parsing, and `enable_thinking` translation. Must match the protocol the client speaks: OpenAI format (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`) routes to `openai` backends; Anthropic format (`/v1/messages`) routes to `anthropic` backends; Ollama-native format (`/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`) routes to `ollama` backends.
 - **`base_url`** — the full base URL for the backend. Include any version or path segments (e.g. `https://api.openai.com/v1/`, `https://api.novita.ai/openai/v1/`, `http://gpu-server:8000/v1/`, `https://token-plan.maas.aliyuncs.com/compatible-mode/v1/`).
 - **`url_join`** — `openai` (default) or `rfc3986`. Controls how the request path is combined with `base_url`. See [URL composition](#url-composition) below.
-- **`api_key`** — static key or OAuth token. Sent to the backend using the auth header format determined by `auth_type`. If empty, the backend receives no credential header: the caller's credentials are never forwarded ([security](security.md#upstream-credentials)).
+- **`api_key`** — static key or OAuth token. Sent to the backend using the auth header format determined by `auth_type`. If empty, the backend receives no credential header, unless it sets `forward_caller_authorization` ([security](security.md#upstream-credentials)).
+- **`forward_caller_authorization`** — `true` sends the caller's own `Authorization: Bearer` header to this backend, for clients that sign in to the provider themselves. `anthropic` backends only. Default: `false`. See [Forwarding the caller's own login](#forwarding-the-callers-own-login).
 - **`auth_type`** — `bearer` or `x-api-key`. Controls which HTTP header carries the API key. Default: `bearer` for `openai` backends, `x-api-key` for `anthropic` backends. Override to `bearer` when using OAuth tokens with Anthropic.
 - **`timeout_seconds`** — idle timeout per request, after the response header arrives. If no body bytes flow for this duration, the request is cancelled. It does not bound the wait for the response header: the proxy has no timeout of its own there (see [Health signals](#health-signals)). Default: 300.
 - **`max_concurrency`** — maximum number of in-flight requests to this backend. When the limit is reached, new requests queue until a slot opens or the client disconnects. `0` (default) means unlimited.
@@ -227,7 +228,37 @@ Override `auth_type` when the default doesn't match your provider's expectations
     auth_type: x-api-key           # send key as x-api-key instead of Bearer
 ```
 
-The caller's credential headers (`Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization`, `Cookie`) are always removed before forwarding; only the backend's `api_key` is sent. If `api_key` is empty, the backend receives no credential header. To send a static credential in another header, use a `headers` `add` rule. See [security](security.md#upstream-credentials).
+The caller's credential headers (`Authorization`, `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `Proxy-Authorization`, `Cookie`) are removed before forwarding; only the backend's `api_key` is sent. If `api_key` is empty, the backend receives no credential header. To send a static credential in another header, use a `headers` `add` rule. The one exception is the caller's `Authorization`, for a backend that asks for it (next section). See [security](security.md#upstream-credentials).
+
+### Forwarding the caller's own login
+
+A client can be signed in to the provider itself, for example Claude Code with a claude.ai subscription. It sends that login as `Authorization: Bearer`, and the provider needs it. A backend with `forward_caller_authorization: true` receives it, unchanged:
+
+```yaml
+server:
+  # no api_key: the client's Authorization header is its provider login
+backends:
+  - id: claude-login
+    type: anthropic
+    base_url: "https://api.anthropic.com"
+    forward_caller_authorization: true
+    skip_probe: true               # the startup probe has no login to send
+```
+
+- **Only `Authorization` is sent.** The caller's other credential headers are removed as for every backend.
+- **The backend selected for the request decides**, also in a group and for an unrouted model. A backend without the setting never receives the login.
+- **A request without a login is refused.** It must carry exactly one non-empty `Authorization: Bearer` value, and must not name `Authorization` in its `Connection` header. Otherwise the proxy answers `401` with an Anthropic `authentication_error`, and the backend is not called.
+- **The proxy does not authenticate these callers.** `server.api_key` uses the same header, so the two cannot be combined. Restrict who can reach the proxy: a loopback bind, a private network, or a program that embeds the proxy and authenticates callers in another way.
+- **The proxy's own requests carry no login.** The startup probe, health probes and alive checks go out without a credential. A provider that answers them with `401` would be marked unhealthy, so in a group set `health_check.enabled: false`.
+
+A configuration is refused, at load and on reload, when a backend with this setting:
+
+- has a `type` other than `anthropic`;
+- has an `api_key`, or `server.api_key` is set;
+- has a `base_url` that is not `https://` (`http://` is accepted for `localhost` and loopback addresses only);
+- has a `headers` rule that adds, removes or renames a [credential header](#outbound-header-manipulation), or is reached by a route (directly or through its group) with such a rule.
+
+When you move clients from `server.api_key` to their own login, a client that still sends the old proxy key sends it to the provider. Treat that key as disclosed and do not use it again.
 
 ## Routes
 

@@ -253,7 +253,7 @@ routes:
       rename: { X-Client-Trace: X-Upstream-Trace }
 ```
 
-Backend headers apply first; route headers apply on top, route wins on conflict. Caller credential headers are never forwarded, and a rename out of or into one has no effect. Full reference in [docs/configuration.md](docs/configuration.md#outbound-header-manipulation).
+Backend headers apply first; route headers apply on top, route wins on conflict. Caller credential headers are not forwarded (one opt-in exception: [the caller's own login](docs/configuration.md#forwarding-the-callers-own-login)), and a rename out of or into one has no effect. Full reference in [docs/configuration.md](docs/configuration.md#outbound-header-manipulation).
 
 ### Recipes
 
@@ -323,6 +323,8 @@ claude
 ```
 
 Use `/model` inside Claude Code to pick a virtual model whose route points to your anthropic backend. The proxy forwards `/v1/messages` unchanged, so thinking, tool use, and streaming all work.
+
+To keep Claude Code signed in with your claude.ai subscription, set only `ANTHROPIC_BASE_URL` and route to a backend with [`forward_caller_authorization`](docs/configuration.md#forwarding-the-callers-own-login).
 
 #### Any OpenAI-compatible client
 

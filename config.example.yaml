@@ -71,7 +71,7 @@ backends:
   - id: vllm-27b
     type: openai          # openai | anthropic
     base_url: "http://localhost:3022"
-    api_key: "${VLLM_API_KEY}"  # omit or leave blank if no auth (caller credentials are never forwarded)
+    api_key: "${VLLM_API_KEY}"  # omit or leave blank if no auth (caller credentials are not forwarded)
     timeout_seconds: 300
     default: true         # target for passthrough_unrouted and /v1/models (at most one backend)
 
@@ -94,6 +94,15 @@ backends:
     api_key: "${ANTHROPIC_API_KEY}"
     timeout_seconds: 300
     skip_probe: true   # cloud APIs don't expose /v1/models
+
+  # Clients that sign in to the provider themselves (e.g. a Claude subscription):
+  # sends the caller's own Authorization header on. Requires an empty
+  # server.api_key, no api_key here, and https. See docs/configuration.md.
+  # - id: claude-login
+  #   type: anthropic
+  #   base_url: "https://api.anthropic.com"
+  #   forward_caller_authorization: true
+  #   skip_probe: true
 
   - id: ollama
     type: ollama                  # routes /api/chat, /api/generate, /api/embed(dings), /api/tags

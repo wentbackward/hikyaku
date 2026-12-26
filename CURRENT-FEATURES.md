@@ -51,6 +51,7 @@
 - **Configurable TLS floor** — `server.min_tls_version` (`1.3` default, `1.2` for lagging infra); applied inbound + outbound
 - **Constant-time auth** — bearer token comparison
 - **No credential passthrough** — caller `Authorization`, API-key headers, `Proxy-Authorization`, `Cookie` and trailers are stripped before forwarding; only the backend's own `api_key` is sent ([security](docs/security.md#upstream-credentials))
+- **Caller's own provider login** — opt-in per `anthropic` backend (`forward_caller_authorization`): the caller's `Authorization` is sent to that backend only; a request without one is a 401 ([details](docs/configuration.md#forwarding-the-callers-own-login))
 - **Secret resolution** — `${ENV_VAR}` syntax, never stored in config
 - **Decoded response caps** — `server.max_response_body_mb` (256 MiB) per response and `server.max_response_line_mb` (16 MiB) per stream line, counted after gzip/deflate decoding: a decompression bomb is a 502, or a cut-off stream once headers are out ([security](docs/security.md#response-size-caps))
 - **Keyed affinity fingerprints** — HMAC-SHA256 with a per-process random key (hardened); affinity logs gated
