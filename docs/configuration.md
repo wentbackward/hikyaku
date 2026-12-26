@@ -442,7 +442,7 @@ As of December 2026, Claude Opus 4.6 and Sonnet 4.6 still take a budget, but Ant
 An adaptive model decides itself how much it thinks, so `thinking_budget` is not sent to it. Set the effort instead:
 
 ```yaml
-  - virtual_model: claude-*
+  - virtual_model: "claude-*"
     backend: anthropic
     thinking_form: adaptive
     defaults:
@@ -450,7 +450,7 @@ An adaptive model decides itself how much it thinks, so `thinking_budget` is not
     inject:
       output_config: {effort: high}
 
-  - virtual_model: claude-haiku-4-5*
+  - virtual_model: "claude-haiku-4-*"
     backend: anthropic
     defaults:
       enable_thinking: true
