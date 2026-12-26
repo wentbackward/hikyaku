@@ -29,11 +29,15 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
   thinking budget, which is all after Claude 4.6
   ([how](configuration.md#thinking_form-budget-or-adaptive)). Without it
   `enable_thinking: true` is sent as before, and those models answer with a `400`.
-- **A caller's own `thinking` stays when the route turns thinking on.** A clamp of
-  `enable_thinking: true` replaced it, budget and all, by the route's. If the
-  route's budget must hold, clamp `thinking_budget` as well.
-- **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored: the
-  caller's `max_tokens` was sent as the budget, or 8000. Check that yours is at least
+- **`enable_thinking: true` works without a `thinking_budget` on Anthropic.** The
+  caller's whole `max_tokens` was the budget, which Anthropic always refuses. Now it is
+  8000, or less to leave 1024 tokens for the answer. With a `max_tokens` under 2048
+  there is no thinking; if the route clamps it or the caller asks for it, the proxy
+  answers with a `400`.
+- **A clamp of `thinking_budget` limits a caller's own `thinking`.** A larger
+  `budget_tokens` is lowered to it; it was passed on.
+- **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored,
+  and the budget was chosen as if there were none. Check that yours is at least
   1024 and less than `max_tokens`; Anthropic refuses other values.
 - **The log at levels 0 to 2 has less of what the caller sends.** Values of
   `anthropic-beta`, `Accept` and similar headers, header names and clients

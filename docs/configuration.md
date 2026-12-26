@@ -454,12 +454,23 @@ An adaptive model decides itself how much it thinks, so `thinking_budget` is not
     backend: anthropic
     defaults:
       enable_thinking: true
-      thinking_budget: 8000        # at least 1024, and less than max_tokens
+      thinking_budget: 4000        # optional; at least 1024, and less than max_tokens
 ```
 
-Set `thinking_budget` with the form `budget`: without it the caller's whole `max_tokens` is sent as the budget, which Anthropic refuses.
+**Without a `thinking_budget`,** the form `budget` sends 8000 tokens, or less so that 1024 tokens of `max_tokens` are left for the answer. Anthropic takes no budget under 1024, so a request with a `max_tokens` under 2048 cannot think:
 
-A caller who sends `thinking` that is on keeps it as it is, also when the route clamps `enable_thinking: true`. There are two exceptions: with `thinking_form: adaptive` a budget becomes `{type: adaptive}`, and with the form `budget` a clamped `thinking_budget` replaces the caller's `thinking`.
+- When `enable_thinking: true` is only the route's default, the request is sent without thinking. Small requests, for a title say, still work.
+- When the route clamps it, or the caller asks for it, the answer is a `400` that says so.
+
+A `thinking_budget` that is set is sent as it is.
+
+**A caller's own `thinking`** is sent unchanged when the route has `enable_thinking` in its `defaults` or not at all. Against a clamp:
+
+| `clamp` | Caller's `thinking` |
+|---|---|
+| `enable_thinking: false` | removed, in every form that turns thinking on |
+| `enable_thinking: true` | replaced by the route's form and budget, whether it was more or less. With `thinking_form: adaptive`, a caller's `{type: adaptive}` stays |
+| `thinking_budget: N` alone | a larger `budget_tokens` is lowered to N. Adaptive thinking has no budget and is not limited: clamp `enable_thinking` too, or limit `max_tokens` |
 
 ### Per-route system prompt and body injection
 

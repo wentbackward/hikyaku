@@ -1142,6 +1142,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 
 	var backend *config.Backend
 	var lbGroup, lbAffKey string   // affinity group/key for pin invalidation on failure
+	mustThink := true              // enable_thinking is more than the route's default
 	var loopRoute *streamLoopRoute // stream loop detection, for the case that the answer is a stream
 
 	if res == nil {
@@ -1203,6 +1204,10 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		} else {
 			backend = res.Backend
 		}
+
+		_, asked := body["enable_thinking"]
+		_, clamped := res.Route.Clamp["enable_thinking"]
+		mustThink = asked || clamped
 
 		// Apply merged sampling params back to the body
 		for k, v := range res.Params {
@@ -1318,7 +1323,11 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 
 	// ── Protocol-specific param translation ────────────────────────────────
-	translateParams(body, backend, route, isStreaming)
+	if err := translateParams(body, backend, route, isStreaming, mustThink); err != nil {
+		rlog.Request("[%s] refusing: %v", rid, err)
+		protocolError(w, protocol, "proxy_error", err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// ── Re-nest Ollama sampling params under body["options"] ──────────────
 	// Ollama expects temperature, top_p, etc. inside an "options" sub-object.
@@ -2303,8 +2312,9 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 // translateParams handles backend-specific parameter translation in-place.
-// route is nil for a model without one.
-func translateParams(body map[string]interface{}, backend *config.Backend, route *config.Route, isStreaming bool) {
+// route is nil for a model without one. An error, whose text is fixed, means that
+// the request cannot think although it must.
+func translateParams(body map[string]interface{}, backend *config.Backend, route *config.Route, isStreaming, mustThink bool) error {
 	// Inject include_usage for OpenAI streaming so token counts arrive.
 	// Without a stream, which a route can turn off, OpenAI refuses the options.
 	if backend.Type == "openai" && !isStreaming {
@@ -2321,13 +2331,7 @@ func translateParams(body map[string]interface{}, backend *config.Backend, route
 
 	// enable_thinking translation
 	enableThinking, hasThinking := body["enable_thinking"]
-	var thinkingBudget int
-	switch n := body["thinking_budget"].(type) {
-	case float64: // from a caller
-		thinkingBudget = int(n)
-	case int: // from the route
-		thinkingBudget = n
-	}
+	thinkingBudget, _ := wholeNumber(body["thinking_budget"])
 	delete(body, "enable_thinking")
 	delete(body, "thinking_budget")
 
@@ -2344,24 +2348,52 @@ func translateParams(body map[string]interface{}, backend *config.Backend, route
 
 		case "anthropic":
 			if et, _ := enableThinking.(bool); et {
-				enableAnthropicThinking(body, thinkingBudget, route)
+				return enableAnthropicThinking(body, thinkingBudget, route, mustThink)
 			}
 		}
 	}
+	return nil
 }
+
+// wholeNumber reads a number of a request body: a caller's is a float64, one
+// from the configuration an int.
+func wholeNumber(v interface{}) (n int, ok bool) {
+	switch n := v.(type) {
+	case float64:
+		const limit = 1 << 50 // far over every count of tokens, and an int
+		return int(max(-limit, min(n, limit))), true
+	case int:
+		return n, true
+	}
+	return 0, false
+}
+
+// The budget that goes with enable_thinking when none is set: defaultThinking
+// tokens, or less so that minAnswer tokens of max_tokens are left. Anthropic
+// takes no budget under minThinking, and none that is not under max_tokens.
+const (
+	defaultThinking = 8000
+	minThinking     = 1024
+	minAnswer       = 1024
+)
+
+var errNoRoomToThink = fmt.Errorf("enable_thinking needs a max_tokens of at least %d: %d to think and %d for the answer",
+	minThinking+minAnswer, minThinking, minAnswer)
 
 // enableAnthropicThinking turns thinking on in the form the route's model takes
 // (thinking_form). There is no rule by which to tell that from a model's name.
 //
-// A caller who thinks already keeps their own "thinking", which says more than
-// the route does, unless the model refuses its form or the route clamps the
-// budget. The sampling parameters are set to what goes with thinking.
-func enableAnthropicThinking(body map[string]interface{}, budget int, route *config.Route) {
-	sent, _ := body["thinking"].(map[string]interface{})
-	kind, _ := sent["type"].(string)
-
+// The route's word replaces the caller's "thinking": it is a clamp, or the caller
+// said enable_thinking too. The sampling parameters are set to what goes with
+// thinking.
+//
+// If max_tokens is too small to think, a default gives way: small requests are
+// ordinary, and the caller asked for nothing. What must think is refused, because
+// an answer without thinking would pass for one with it.
+func enableAnthropicThinking(body map[string]interface{}, budget int, route *config.Route, mustThink bool) error {
 	if route != nil && route.ThinkingForm == "adaptive" {
-		if kind != "adaptive" {
+		sent, _ := body["thinking"].(map[string]interface{})
+		if sent["type"] != "adaptive" {
 			thinking := map[string]interface{}{"type": "adaptive"}
 			if display, ok := sent["display"]; ok {
 				thinking["display"] = display
@@ -2372,26 +2404,20 @@ func enableAnthropicThinking(body map[string]interface{}, budget int, route *con
 		for _, k := range []string{"temperature", "top_p", "top_k"} {
 			delete(body, k)
 		}
-		return
+		return nil
 	}
 
-	budgetClamped := false
-	if route != nil {
-		_, budgetClamped = route.Clamp["thinking_budget"]
-	}
-	if (kind == "enabled" || kind == "adaptive") && !budgetClamped {
-		if _, ok := body["temperature"]; ok {
-			body["temperature"] = 1.0
-		}
-		return
-	}
 	if budget == 0 {
-		if mt, _ := body["max_tokens"].(float64); mt > 0 {
-			budget = int(mt)
+		budget = defaultThinking
+		if maxTokens, ok := wholeNumber(body["max_tokens"]); ok {
+			budget = min(budget, maxTokens-minAnswer)
 		}
-	}
-	if budget == 0 {
-		budget = 8000
+		if budget < minThinking {
+			if mustThink {
+				return errNoRoomToThink
+			}
+			return nil
+		}
 	}
 	body["thinking"] = map[string]interface{}{
 		"type":          "enabled",
@@ -2399,6 +2425,7 @@ func enableAnthropicThinking(body map[string]interface{}, budget int, route *con
 	}
 	// Anthropic requires temperature=1 when thinking is enabled
 	body["temperature"] = 1.0
+	return nil
 }
 
 // clampThinking makes a clamp of enable_thinking hold against the other names a
@@ -2408,7 +2435,17 @@ func enableAnthropicThinking(body map[string]interface{}, budget int, route *con
 // Nothing is sent in place of a caller's "thinking" on the anthropic lane: some
 // models refuse {type: disabled}, so without the parameter the model's default
 // applies.
+//
+// A clamp of thinking_budget is an upper limit for the budget in a caller's own
+// "thinking". Adaptive thinking has no budget and is left alone.
 func clampThinking(body, clamp map[string]interface{}, backendType string, ollamaKeys map[string]struct{}) {
+	if limit, ok := wholeNumber(clamp["thinking_budget"]); ok && backendType == "anthropic" {
+		if thinking, _ := body["thinking"].(map[string]interface{}); thinking["type"] == "enabled" {
+			if budget, ok := wholeNumber(thinking["budget_tokens"]); !ok || budget > limit {
+				thinking["budget_tokens"] = limit
+			}
+		}
+	}
 	think, ok := clamp["enable_thinking"].(bool)
 	if !ok {
 		return

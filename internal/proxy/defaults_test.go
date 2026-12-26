@@ -148,6 +148,7 @@ func TestThinkingBudget(t *testing.T) {
 		"clamp and default budget":             {"clamp: {enable_thinking: true}, defaults: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
 		"clamp of both":                        {"clamp: {enable_thinking: true, thinking_budget: 3000}", `"max_tokens":32000,"thinking_budget":9000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
 		"clamp of the budget, caller's larger": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
+		"clamp of the budget, a huge one":      {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":1e300}`, budget(3000)},
 		"clamp of the budget, no number":       {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":"20000"}`, budget(3000)},
 		"clamp of the budget, caller's lower":  {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":2000}`, budget(2000)},
 		"clamp of the budget, caller adaptive": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"adaptive"}`, adaptive},
