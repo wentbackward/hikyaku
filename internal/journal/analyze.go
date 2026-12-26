@@ -103,29 +103,23 @@ func Analyze(body map[string]interface{}, protocol string) Entry {
 }
 
 // extractMessageText returns the concatenated text content of a message and
-// whether any non-text content parts were found.
+// whether it holds an image, a video or a document.
 func extractMessageText(msg map[string]interface{}) (text string, multimodal bool) {
+	multimodal = msgcontent.HasMedia(msg)
 	switch content := msg["content"].(type) {
 	case string:
-		return content, false
+		return content, multimodal
 	case []interface{}:
 		var b strings.Builder
 		for _, p := range content {
-			part, ok := p.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			switch part["type"] {
-			case "text":
+			if part, ok := p.(map[string]interface{}); ok && part["type"] == "text" {
 				t, _ := part["text"].(string)
 				b.WriteString(t)
-			case "image_url", "image", "video_url", "video", "document", "file":
-				multimodal = true
 			}
 		}
 		return b.String(), multimodal
 	}
-	return "", false
+	return "", multimodal
 }
 
 // countCodeFences counts the number of ``` pairs in text.

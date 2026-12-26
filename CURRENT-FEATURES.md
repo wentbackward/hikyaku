@@ -44,7 +44,7 @@
 ## Defenders
 - **Stream loop detection** — ends a streamed response that has degenerated into repetition (deflate compression ratio per window, per reasoning/content channel), closing the upstream request to free the backend; shadow mode for calibration. Off by default. The old request-repeat `loop_detection` is removed (key accepted, ignored, deprecation logged)
 - **Zero-content detection** — refuses a large request whose last user message is empty; images, tool results and other parts count as content
-- **Drop empty content** — refuses (400) any request containing messages with nil/empty content (a list counts as empty when it has only empty text). Does not strip or mutate. Opt-in (`server.drop_empty_content: true`). Refusal: "empty messages are blocked by your administrator"
+- **Drop empty content** — refuses (400) any request containing messages with nil/empty content (a list counts as empty when it has only empty text). This includes an assistant message with `tool_calls` and no text, and a `tool` message without output, which some providers reject: turn it on only for clients that do not send them. Does not strip or mutate. Opt-in (`server.drop_empty_content: true`). Refusal: "empty messages are blocked by your administrator"
 
 ## Security
 - **TLS enforcement** — refuses to start without TLS unless explicitly opted in (inspect); mandatory in hardened

@@ -41,6 +41,28 @@ func Measure(msg map[string]interface{}) (text int, other bool) {
 	return text, other
 }
 
+// HasMedia reports whether a message holds an image, a video or a document: as
+// a part of its content, inside a tool result, or in Ollama's images. It also
+// takes the body of an Ollama generate request, which has images itself.
+func HasMedia(msg map[string]interface{}) bool {
+	if images, _ := msg["images"].([]interface{}); len(images) > 0 {
+		return true
+	}
+	parts, _ := msg["content"].([]interface{})
+	for _, p := range parts {
+		part, _ := p.(map[string]interface{})
+		switch part["type"] {
+		case "image_url", "image", "video_url", "video", "document", "file":
+			return true
+		case "tool_result":
+			if HasMedia(part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Size returns about how many bytes of text the model reads in a message: its
 // content, tool calls and tool results included. Images, other encoded files
 // and signatures count as nothing, since their length says nothing about
@@ -72,7 +94,7 @@ func size(v interface{}) int {
 		total := 0
 		for k, e := range v {
 			switch k {
-			case "type", "id", "tool_use_id", "cache_control", "media_type", "signature", "url", "file_data":
+			case "type", "id", "tool_use_id", "cache_control", "media_type", "signature", "encrypted_content", "url", "file_data":
 				continue
 			case "data": // text only in a document's text source
 				if v["type"] != "text" {

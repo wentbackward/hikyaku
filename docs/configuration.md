@@ -389,7 +389,7 @@ Route based on message content without the client choosing a model:
       vision: my-vision           # images, video, documents
 ```
 
-The proxy inspects message content parts. If any non-text content is found (image_url, video, document, file), it routes to the vision target. Otherwise, text. A target may not have an `auto_route` itself: such requests fail.
+The proxy inspects the messages of the whole conversation. If one holds an image, a video or a document (as a content part, inside a tool result, or in the `images` of an Ollama request), it routes to the vision target. Otherwise, text. A target may not have an `auto_route` itself: such requests fail.
 
 ### `enable_thinking` translation
 

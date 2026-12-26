@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/msgcontent"
 )
 
 // samplingKeys are the caller's parameters that take part in the merge, and so
@@ -74,7 +75,7 @@ func (r *Router) resolve(modelName string, body map[string]interface{}, depth in
 	if route.AutoRoute != nil {
 		messages, _ := body["messages"].([]interface{})
 		target := route.AutoRoute.Text
-		if IsMultimodal(messages) {
+		if IsMultimodal(messages) || msgcontent.HasMedia(body) {
 			target = route.AutoRoute.Vision
 		}
 		return r.resolve(target, body, depth+1)
@@ -167,27 +168,12 @@ func callerSends(body map[string]interface{}, key string) bool {
 	return sent
 }
 
-// IsMultimodal returns true if any message contains a non-text content part
-// (image, video, document, file).
+// IsMultimodal returns true if any message holds an image, a video or a
+// document (see msgcontent.HasMedia).
 func IsMultimodal(messages []interface{}) bool {
 	for _, m := range messages {
-		msg, ok := m.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		parts, ok := msg["content"].([]interface{})
-		if !ok {
-			continue // string content → text only
-		}
-		for _, p := range parts {
-			part, ok := p.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			switch part["type"] {
-			case "image_url", "image", "video_url", "video", "document", "file":
-				return true
-			}
+		if msg, ok := m.(map[string]interface{}); ok && msgcontent.HasMedia(msg) {
+			return true
 		}
 	}
 	return false

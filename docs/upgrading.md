@@ -20,6 +20,9 @@ still loads.
     logged and counted in `hikyaku_zero_content_blocked_total`.
 - **`drop_empty_content` reads lists.** With it on, every message with a list was
   refused, whatever was in it. Its error has the format of the caller's API too.
+- **`auto_route` finds images in more places.** A request with an image inside a tool
+  result, or in the `images` of an Ollama request, went to the `text` route; it now
+  goes to `vision`.
 - **A route's `system_prompt` also applies to an OpenAI system message whose
   content is a list.** Such a message was sent on unchanged.
 - **The request journal counts an Anthropic `system` sent as a list, tool calls and
@@ -40,7 +43,6 @@ still loads.
   neither do `401`, `403`, `404` and `429`; those then move no session either, also
   when `failover_on_status_codes` lists them. With the backend's own `api_key` they
   count as before ([table](configuration.md#health-signals)).
-
 - **`server.min_tls_version` now works in the default build too.** Only the
   hardened build enforced it. A file that says `"1.3"` now really refuses clients
   and `https://` backends that speak TLS 1.2 at most; if you need them, set `"1.2"`

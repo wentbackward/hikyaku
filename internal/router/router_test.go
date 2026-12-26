@@ -1,6 +1,7 @@
 package router
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -323,5 +324,40 @@ routes:
 	}
 	if res.RealModel != "bare" {
 		t.Errorf("real model for alias without real_model = %q, want canonical \"bare\"", res.RealModel)
+	}
+}
+
+// auto_route sends a request to the vision route wherever its image is.
+func TestResolve_AutoRouteFindsImages(t *testing.T) {
+	r := New(mustConfig(t, `
+backends:
+  - {id: be, type: ollama, base_url: "http://127.0.0.1:1"}
+routes:
+  - {virtual_model: text, backend: be, real_model: text-model}
+  - {virtual_model: vision, backend: be, real_model: vision-model}
+  - {virtual_model: auto, auto_route: {text: text, vision: vision}}
+`))
+	const png = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}`
+	for name, tc := range map[string]struct{ body, want string }{
+		"image part":             {`{"messages":[{"role":"user","content":[` + png + `]}]}`, "vision-model"},
+		"image in a tool result": {`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[` + png + `]}]},{"role":"user","content":"go on"}]}`, "vision-model"},
+		"Ollama chat":            {`{"messages":[{"role":"user","content":"look","images":["iVBORw0KGgo="]}]}`, "vision-model"},
+		"Ollama generate":        {`{"prompt":"look","images":["iVBORw0KGgo="]}`, "vision-model"},
+		"text in a tool result":  {`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"ok"}]}]}]}`, "text-model"},
+		"no images":              {`{"messages":[{"role":"user","content":"hi","images":[]}]}`, "text-model"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var body map[string]interface{}
+			if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+				t.Fatal(err)
+			}
+			res, err := r.Resolve("auto", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.RealModel != tc.want {
+				t.Errorf("went to %s, want %s", res.RealModel, tc.want)
+			}
+		})
 	}
 }

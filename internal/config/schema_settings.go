@@ -91,7 +91,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"min_tls_version": {text: "Lowest TLS version, for callers and for backends.", values: minTLSVersions, enforced: true,
 			hardened: "The default is 1.3."},
 		"transport":          {text: "The pool of connections to all backends."},
-		"drop_empty_content": {text: "Refuse a request with an empty message with 400. A backend and a route can override it."},
+		"drop_empty_content": {text: "Refuse a request with an empty message with 400. A tool call without text and a tool message without output are empty too. A backend and a route can override it."},
 	},
 	reflect.TypeOf(TLSConfig{}): {
 		"cert": {text: "PEM file with the certificate.", ref: RefFile},
@@ -221,7 +221,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"ports": {text: "Turns this entry into one backend per port, with {port} in id and base_url replaced.",
 			alsoAccepts: `one port, or a range "4000-4002"`, min: limit(1), max: limit(65535)},
 		"headers":            {text: "Changes to the headers of every request to this backend: rename, then remove, then add."},
-		"drop_empty_content": {text: "Refuse a request with an empty message with 400."},
+		"drop_empty_content": {text: "Refuse a request with an empty message with 400. A tool call without text and a tool message without output are empty too."},
 		"defenders":          {text: "Has no effect: set defenders for all routes or on a route."},
 	},
 	reflect.TypeOf(HeadersOp{}): {
@@ -243,7 +243,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"system_prompt":      {text: "Changes the system prompt."},
 		"inject":             {text: "Merged into the request body, replacing what is there; for parameters that defaults and clamp do not cover."},
 		"headers":            {text: "Changes to the request headers, made after those of the backend."},
-		"drop_empty_content": {text: "Refuse a request with an empty message with 400."},
+		"drop_empty_content": {text: "Refuse a request with an empty message with 400. A tool call without text and a tool message without output are empty too."},
 		"defenders":          {text: "Overrides of the global defenders."},
 	},
 	reflect.TypeOf(AutoRoute{}): {

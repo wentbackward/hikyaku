@@ -110,6 +110,7 @@ func TestZeroContent_SizeEstimate(t *testing.T) {
 		"OpenAI image":        {userMessage(`[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + filler + `"}}]`), false},
 		"Ollama image":        {`{"role":"user","content":"look","images":["` + filler + `"]}`, false},
 		"thinking signature":  {`{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"` + filler + `"}]}`, false},
+		"web search result":   {`{"role":"assistant","content":[{"type":"web_search_tool_result","tool_use_id":"t","content":[{"type":"web_search_result","title":"a","encrypted_content":"` + filler + `"}]}]}`, false},
 		"encrypted reasoning": {`{"role":"assistant","content":[{"type":"redacted_thinking","data":"` + filler + `"}]}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {

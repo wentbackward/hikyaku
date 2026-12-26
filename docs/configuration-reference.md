@@ -44,7 +44,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `tls` | block |  |  | see its settings | Certificate of the gateway. TLS is on when both files are set. |
 | `min_tls_version` | string | `1.2` | `1.2`, `1.3`; *checked* | restart | Lowest TLS version, for callers and for backends. *Hardened build:* The default is 1.3. |
 | `transport` | block |  |  | see its settings | The pool of connections to all backends. |
-| `drop_empty_content` | boolean | `false` |  | yes | Refuse a request with an empty message with 400. A backend and a route can override it. |
+| `drop_empty_content` | boolean | `false` |  | yes | Refuse a request with an empty message with 400. A tool call without text and a tool message without output are empty too. A backend and a route can override it. |
 
 ## `server.tls`
 
@@ -211,7 +211,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `default` | boolean | `false` |  | yes | The backend for unknown models when server.passthrough_unrouted is on. Without one it is the first backend. |
 | `ports` | list of integer, or one port, or a range "4000-4002" |  | 1 to 65535 | yes | Turns this entry into one backend per port, with {port} in id and base_url replaced. |
 | `headers` | block |  |  | yes | Changes to the headers of every request to this backend: rename, then remove, then add. |
-| `drop_empty_content` | boolean | from `server.drop_empty_content` |  | yes | Refuse a request with an empty message with 400. |
+| `drop_empty_content` | boolean | from `server.drop_empty_content` |  | yes | Refuse a request with an empty message with 400. A tool call without text and a tool message without output are empty too. |
 | `defenders` | block |  |  | yes | Has no effect: set defenders for all routes or on a route. |
 
 ## `backends[].headers`
@@ -254,7 +254,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `system_prompt` | block |  |  | yes | Changes the system prompt. |
 | `inject` | map of any value |  |  | yes | Merged into the request body, replacing what is there; for parameters that defaults and clamp do not cover. |
 | `headers` | block |  |  | yes | Changes to the request headers, made after those of the backend. |
-| `drop_empty_content` | boolean | from `backends[].drop_empty_content` |  | yes | Refuse a request with an empty message with 400. |
+| `drop_empty_content` | boolean | from `backends[].drop_empty_content` |  | yes | Refuse a request with an empty message with 400. A tool call without text and a tool message without output are empty too. |
 | `defenders` | block |  |  | yes | Overrides of the global defenders. |
 
 ## `routes[].auto_route`
