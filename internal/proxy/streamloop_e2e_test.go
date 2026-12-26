@@ -322,6 +322,9 @@ func TestStreamLoopE2E_AbortFreesBackend(t *testing.T) {
 				t.Error("the trip log carries response text")
 			}
 			ev := nextUsage(t, events)
+			if ev.UsageSource != UsageEstimated || ev.EstimatedCompletionTokens == 0 || !ev.EstimateIsLowerBound {
+				t.Errorf("usage event: %s, output estimated at %d, lower bound %v", ev.UsageSource, ev.EstimatedCompletionTokens, ev.EstimateIsLowerBound)
+			}
 			if ev.EndReason != EndStreamLoopAbort || ev.LoopChannel != "reasoning" || ev.Status != http.StatusOK || !ev.Streamed {
 				t.Errorf("usage event: end=%q channel=%q status=%d streamed=%v", ev.EndReason, ev.LoopChannel, ev.Status, ev.Streamed)
 			}

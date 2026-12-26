@@ -280,12 +280,9 @@ type answerUsage struct {
 	partial bool
 }
 
-// report delivers the request's UsageEvent, once. It returns false if the
-// observer did not take it.
+// report delivers the request's UsageEvent. It returns false if the observer did
+// not take it.
 func (x *exchange) report(end EndReason, u answerUsage) bool {
-	if x.reported {
-		return true
-	}
 	x.reported = true
 	c, ev := u.counts, x.ev
 	ev.EndReason, ev.LoopChannel = end, u.loopChannel
@@ -317,7 +314,8 @@ func (x *exchange) report(end EndReason, u answerUsage) bool {
 	return x.s.emitUsage(ev)
 }
 
-// reportError reports a request that ended without an answer to pass on.
+// reportError reports a request that ended without an answer to pass on, unless
+// it was reported or nothing was sent.
 func (x *exchange) reportError(end EndReason) {
 	if x.reported || !x.sent() {
 		return

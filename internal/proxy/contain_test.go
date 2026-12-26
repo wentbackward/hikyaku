@@ -336,6 +336,9 @@ func TestContain_RequestPanicGivesBackWhatItHeld(t *testing.T) {
 	if got := p.recovered(t, "request"); got != 1 {
 		t.Errorf("recovered panics counted: %d, want 1", got)
 	}
+	if events := p.usage(); len(events) != 1 || events[0].EndReason != EndUpstreamError {
+		t.Errorf("usage events %+v, want one with end reason upstream_error", events)
+	}
 	if !p.srv.Balancer().IsBackendHealthy("be") {
 		t.Error("the proxy's own fault counted against the backend")
 	}

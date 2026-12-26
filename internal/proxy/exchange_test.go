@@ -208,6 +208,9 @@ func TestExchange_AnswerIsReadOnForItsUsage(t *testing.T) {
 		if ev.EndReason != reasonAt(at) || ev.Status != http.StatusOK || ev.Backend != "be" || ev.VirtualModel != "m" || ev.RealModel != "real-m" {
 			t.Errorf("end %q, status %d, %s/%s on %s", ev.EndReason, ev.Status, ev.VirtualModel, ev.RealModel, ev.Backend)
 		}
+		if n := p.readOn(); n != 0 {
+			t.Errorf("%d requests still count as read on", n)
+		}
 		if strings.Contains(c.got.Body.String(), `7`) {
 			t.Errorf("the end of the answer was still written to a caller who had left: %q", c.got.Body)
 		}
@@ -258,6 +261,28 @@ func TestExchange_WhatIsCutOffIsEstimated(t *testing.T) {
 	})
 }
 
+// A backend can end its answer cleanly when the proxy closes the request. That
+// does not make it a whole one.
+func TestExchange_CleanEndAfterTheCutIsNotTheWholeAnswer(t *testing.T) {
+	for _, lane := range encodingLanes {
+		reached := make(chan struct{})
+		p := newExchangeProxy(t, lane, &scriptedTransport{func(r *http.Request) (*http.Response, error) {
+			return laneAnswer(lane, io.MultiReader(strings.NewReader(firstEvent(lane)), readerFunc(func([]byte) (int, error) {
+				close(reached)
+				<-r.Context().Done()
+				return 0, io.EOF
+			}))), nil
+		}}, "finish_abandoned_seconds: 0, finish_abandoned_stream_seconds: 0")
+		c := p.call(t, t.Context(), lane, nil)
+		receive(t, reached, "the backend")
+		c.leave()
+		c.wait(t)
+		if ev := p.only(t); ev.EndReason != EndClientDisconnect || ev.UsageSource != UsageEstimated {
+			t.Errorf("%s: end %q, usage %s", lane.name, ev.EndReason, ev.UsageSource)
+		}
+	}
+}
+
 // Reading on ends when its time is over.
 func TestExchange_ReadingOnEndsInTime(t *testing.T) {
 	for _, i := range []int{0, 1} { // without a stream, and with one
@@ -299,6 +324,29 @@ func TestExchange_UnaskedStreamHasTheTimeOfAStream(t *testing.T) {
 	}
 }
 
+// The same for a stream that begins when its caller has left already.
+func TestExchange_UnaskedStreamAfterTheCallerLeft(t *testing.T) {
+	asked, streamed := encodingLanes[0], encodingLanes[1]
+	reached, goOn := make(chan struct{}), make(chan struct{})
+	p := newExchangeProxy(t, asked, &scriptedTransport{func(r *http.Request) (*http.Response, error) {
+		close(reached)
+		<-goOn
+		return laneAnswer(streamed, io.MultiReader(strings.NewReader(firstEvent(streamed)), readerFunc(func([]byte) (int, error) {
+			<-r.Context().Done()
+			return 0, r.Context().Err()
+		}))), nil
+	}}, "finish_abandoned_stream_seconds: 0")
+	c := p.call(t, t.Context(), asked, nil)
+	receive(t, reached, "the backend")
+	c.leave()
+	waitFor(t, "the caller's leaving to be noticed", func() bool { return p.readOn() == 1 })
+	close(goOn)
+	c.wait(t)
+	if ev := p.only(t); ev.EndReason != EndClientGoneBeforeAnswer || ev.UsageSource != UsageEstimated {
+		t.Errorf("end %q, usage %s", ev.EndReason, ev.UsageSource)
+	}
+}
+
 // A caller who has the whole answer and then hangs up, before the backend closes
 // the stream, has a complete one.
 func TestExchange_LeavingAfterTheLastByteIsComplete(t *testing.T) {
@@ -334,6 +382,9 @@ func TestExchange_CallersWhoKeepLeavingDoNotTakeTheBackend(t *testing.T) {
 		receive(t, b.waiting, "a slot for the next caller")
 		c.leave()
 		left = append(left, c)
+		if len(left) <= 2 {
+			waitFor(t, "the caller's leaving to be noticed", func() bool { return p.readOn() == len(left) })
+		}
 		if n := len(left) - 3; n >= 0 { // the one left before the last two
 			left[n].wait(t)
 			if ev := p.only(t); ev.UsageSource != UsageEstimated || ev.EstimatedCompletionTokens != 16 {
@@ -472,8 +523,10 @@ func TestExchange_FailuresOfTheBackendAreReported(t *testing.T) {
 				if ev.EndReason != want || ev.UsageSource != UsageEstimated {
 					t.Errorf("%s, caller leaves %v: end %q, usage %s; want %q, estimated", tc.name, leaves, ev.EndReason, ev.UsageSource, want)
 				}
-				if ev.EstimatedCompletionTokens >= 16 && lane.streaming {
-					t.Errorf("%s: output estimated at %d", tc.name, ev.EstimatedCompletionTokens)
+				// Of an answer in one piece, what came counts, up to
+				// max_tokens; it is more than 16 tokens long.
+				if want := map[bool]int64{true: 16}[at == inside]; !lane.streaming && ev.EstimatedCompletionTokens != want {
+					t.Errorf("%s: output estimated at %d, want %d", tc.name, ev.EstimatedCompletionTokens, want)
 				}
 			}
 		})
@@ -542,12 +595,24 @@ func TestExchange_NothingSentIsNotReported(t *testing.T) {
 		}
 		// Also through a transport of an embedder's own that wraps another.
 		inner := &http.Transport{DialContext: dial, DialTLSContext: dial}
-		for name, rt := range map[string]http.RoundTripper{"own": inner, "wrapped": &scriptedTransport{inner.RoundTrip}} {
+		// The second time it refuses the request before it asks for a
+		// connection.
+		asked := false
+		wrapped := &scriptedTransport{func(r *http.Request) (*http.Response, error) {
+			if asked {
+				return nil, errors.New("not this one")
+			}
+			asked = true
+			return inner.RoundTrip(r)
+		}}
+		for name, rt := range map[string]http.RoundTripper{"own": inner, "wrapped": wrapped} {
 			p := newExchangeProxy(t, lane, rt, "")
-			c := p.call(t, t.Context(), lane, nil)
-			c.wait(t)
-			if n := len(p.events); n != 0 || c.got.Code != http.StatusBadGateway {
-				t.Errorf("%s transport: status %d, %d events, want none", name, c.got.Code, n)
+			for range 2 {
+				c := p.call(t, t.Context(), lane, nil)
+				c.wait(t)
+				if n := len(p.events); n != 0 || c.got.Code != http.StatusBadGateway {
+					t.Errorf("%s transport: status %d, %d events, want none", name, c.got.Code, n)
+				}
 			}
 		}
 	})

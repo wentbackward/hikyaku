@@ -2237,8 +2237,10 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						}
 					})
 					// A caller who left has the whole answer all the same if
-					// it was over and nothing of it was dropped.
-					whole := errors.Is(readErr, io.EOF)
+					// it was over and nothing of it was dropped. A clean end
+					// after the proxy closed the request is none: a backend
+					// may answer the closing with it.
+					whole := errors.Is(readErr, io.EOF) && !x.cut()
 					left := x.callerGone()
 					if whole && !x.missed {
 						left = ""
@@ -2246,7 +2248,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					endReason := streamEndReason(trip, readErr, left)
 					usage := answerUsage{
 						counts: counts, model: answered, streamed: !parser.isObject, loopChannel: loopChannel,
-						whole: whole && trip == nil,
+						whole: whole,
 					}
 					if parser.isObject {
 						x.read = int64(len(parser.object))
@@ -2335,7 +2337,10 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			if left := x.callerGone(); left != "" {
 				endReason = left
 			}
-			if !x.report(endReason, answerUsage{counts: counts, model: answered, whole: true}) {
+			usage := answerUsage{counts: counts, model: answered, whole: !x.cut()} // as for a stream
+			x.read = int64(len(data))
+			usage.output, usage.partial = x.unreadOutput(endReason)
+			if !x.report(endReason, usage) {
 				return errProxyFault
 			}
 
