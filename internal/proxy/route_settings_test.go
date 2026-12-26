@@ -10,7 +10,7 @@ import (
 )
 
 // routeSettingCases are routes whose defaults, clamp or inject hold maps and
-// lists, with a request whose handling adds to these values.
+// lists that the handling of a request adds to, with two different requests.
 var routeSettingCases = []struct {
 	name, backendType, path string
 	routeBlock              string
@@ -33,6 +33,21 @@ var routeSettingCases = []struct {
     inject:
       chat_template_kwargs: {mode: deep}`,
 		`"x":1`, `"enable_thinking":true`,
+	},
+	{
+		// Any JSON value goes through, so a caller's text could reach others.
+		"inject enable_thinking object", "openai", "/v1/chat/completions", `
+    inject:
+      chat_template_kwargs: {mode: deep}`,
+		`"x":1`, `"enable_thinking":{"note":"text of one caller","list":["more"]}`,
+	},
+	{
+		// Every request writes here, whatever the caller sends.
+		"inject with enable_thinking in defaults", "openai", "/v1/chat/completions", `
+    defaults: {enable_thinking: true}
+    inject:
+      chat_template_kwargs: {mode: deep}`,
+		`"x":1`, `"enable_thinking":{"note":"text of one caller"}`,
 	},
 	{
 		"defaults stream_options", "openai", "/v1/chat/completions", `
@@ -67,7 +82,23 @@ var routeSettingCases = []struct {
 		`"stream":false`, `"stream":false,"options":{"seed":1}`,
 	},
 	{
-		"inject merged into defaults", "ollama", "/api/chat", `
+		"inject merged into defaults", "openai", "/v1/chat/completions", `
+    defaults:
+      meta: {a: 1}
+    inject:
+      meta: {b: 2}`,
+		`"x":1`, `"x":2`,
+	},
+	{
+		"inject merged into clamp", "anthropic", "/v1/messages", `
+    clamp:
+      meta: {a: 1}
+    inject:
+      meta: {b: 2}`,
+		`"x":1`, `"x":2`,
+	},
+	{
+		"inject merged into nested defaults", "ollama", "/api/chat", `
     defaults:
       vendor: {a: {b: 1}}
     inject:
