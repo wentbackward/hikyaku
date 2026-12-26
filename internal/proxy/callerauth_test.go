@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -584,5 +585,38 @@ func TestCallerAuth_LoginInNoLogJournalMetricOrErrorText(t *testing.T) {
 				t.Errorf("level 2 should say whose credential was sent:\n%s", out["log"])
 			}
 		})
+	}
+}
+
+// When the transport retries a request, because the provider closed the kept
+// connection it was sent on, the retry carries the same login and body.
+func TestCallerAuth_TransportRetryCarriesTheSameLogin(t *testing.T) {
+	var calls atomic.Int64
+	up := newLoginUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 2 { // the first request on the reused connection
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	s := newLoginServer(t, loginSingleYAML("", up.URL, true))
+	h := loginOnly()
+	h.Set("Idempotency-Key", "k") // lets net/http repeat a POST
+	for range 2 {
+		if rec := serveLogin(s, "/v1/messages", loginBody, h); rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if n := len(up.seen()); n != 3 {
+		t.Fatalf("the provider got %d requests, want 3 (one retry)", n)
+	}
+	assertLogins(t, up, true)
+	if !bytes.Equal(up.bodies[1], up.bodies[2]) {
+		t.Errorf("the retry sent %q, the first attempt %q", up.bodies[2], up.bodies[1])
 	}
 }

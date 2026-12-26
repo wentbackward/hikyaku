@@ -54,3 +54,37 @@ func TestProbeBackends_ModelListCapped(t *testing.T) {
 		t.Errorf("at the cap, the probe logged:\n%s", got)
 	}
 }
+
+// The startup probe of a backend that forwards the caller's login has no
+// login to send: it goes out without any credential, and the provider's 401
+// is only logged.
+func TestProbeBackends_ForwardCallerAuthorizationSendsNoCredential(t *testing.T) {
+	probes := make(chan http.Header, 1)
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes <- r.Header.Clone()
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer be.Close()
+	cfg, err := config.Parse(fmt.Appendf(nil,
+		"backends:\n  - {id: be, type: anthropic, base_url: %q, forward_caller_authorization: true}\n", be.URL+"/v1/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(prev)
+	probeBackends(cfg, http.DefaultTransport.(*http.Transport).Clone())
+	if len(probes) != 1 {
+		t.Fatalf("%d probes arrived, want 1", len(probes))
+	}
+	h := <-probes
+	for _, name := range config.CredentialHeaders() {
+		if v := h.Values(name); len(v) != 0 {
+			t.Errorf("the probe sent %s: %q", name, v)
+		}
+	}
+	if !strings.Contains(out.String(), "HTTP 401") {
+		t.Errorf("the probe logged:\n%s", out.String())
+	}
+}
