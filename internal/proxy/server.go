@@ -264,7 +264,10 @@ type UsageEvent struct {
 	Ctx       context.Context
 	RequestID string
 	// VirtualModel is the route the caller requested, by the name they used;
-	// for a family of models its pattern, such as "claude-*".
+	// for a family of models its pattern, such as "claude-*". The pattern always
+	// means the family's route: a caller who sends "claude-*" as the model name
+	// is refused, also with passthrough_unrouted, and causes no event. With
+	// passthrough_unrouted, a name that no route has is the caller's own text.
 	VirtualModel string
 	// RealModel is the model name the backend got. For a family it is the name
 	// the caller sent (at most 256 bytes), so it is foreign
