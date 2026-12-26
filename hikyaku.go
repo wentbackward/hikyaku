@@ -263,6 +263,7 @@ func ConfigSchema() Schema {
 // proxy does not know, at any depth, with an UnknownSettingsError that names
 // each by its path and line. Without it they are ignored; the proxy logs one
 // warning about them on start and on every reload.
+// Anything in a second YAML document, which is never read, is refused too.
 func WithStrictSettings() ConfigOption {
 	return config.Strict()
 }

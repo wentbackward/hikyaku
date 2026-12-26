@@ -426,7 +426,7 @@ A `retry_delay_seconds` (default 30s) prevents hammering a dead backend with rap
 
 ### Metrics retry
 
-If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). When it becomes available, the proxy seamlessly transitions to full scraping — no restart required.
+If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). When it becomes available, the proxy transitions to scraping, every 5 seconds whatever `metrics_scrape.interval_seconds` says — no restart required.
 
 ## Metrics scraping (when enabled)
 
