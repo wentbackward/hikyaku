@@ -4,91 +4,94 @@ What changes for a configuration that already loads. Every old configuration sti
 loads, with one exception: a route with a `*` in a `virtual_model` or an `alias`,
 such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 
-## Unreleased
+## After v0.5.14
 
-- **One route can serve a family of models:** `virtual_model: "claude-*"`
-  ([how](configuration.md#families-of-models)). A `*` in a `virtual_model` or an
-  `alias` was a character like others; now it is refused anywhere but at the end of
-  a `virtual_model`, and there with a `real_model`, an `alias` or an `auto_route`.
-- **`stream` in a route's `defaults`, `clamp` or `inject` works fully.** It reached the
-  backend, but the proxy read the answer as the caller had asked for it, so tokens
-  were not counted and stream loop detection did not run. For Ollama it was put
-  under `options`, where it has no effect: now such a route really turns streaming
-  on or off. The caller gets the form of answer that the route sets.
-- **Tokens are counted by the form of the answer, not of the request.** An answer in
-  the other form than was asked for, such as a stream after `stream: false`, was
-  passed on with no tokens counted. Now a stream is also watched for loops and
-  passed on as it comes, whoever asked for it. The exception is an Ollama stream that
-  nobody asked for and that is not labeled as one (`application/x-ndjson`): its tokens
-  are counted, but it is held until its end and not watched. `UsageEvent.Streamed` says what the
-  answer was; the request journal's `streaming` is still what the request asked.
-  Tokens in a stream's last line are counted when that line has no line end, and so
-  are those of an answer that begins with a byte order mark.
-  One JSON object in answer to `stream: true` is limited by `max_response_body_mb`
-  (256), no longer by `max_response_line_mb` (16), and a copy is held until its end.
-- **The metric label `model` is `(unrouted)` for a request without a route.** With
-  `passthrough_unrouted` it was the name the caller sent, so one caller could create
-  any number of time series. A dashboard or alert that uses those names finds them no
-  more: for the figures of a model, give it a route or a
-  [family](configuration.md#families-of-models). Usage events still have the name.
-- **A `stream` that is not `true`, `false` or `null` gets a 400.** Values such as
-  `"true"` or `1` were passed on, and a tolerant backend then streamed without
-  having been asked for its token counts. `null` now counts as not given, so the
-  route's `defaults` and the endpoint's own default apply. A `stream` or
-  `stream_options` in other letters (`Stream`) is dropped.
-- **`thinking_form: adaptive` on a route** is for Anthropic models that refuse a
-  thinking budget, which is all after Claude 4.6
-  ([how](configuration.md#thinking_form-budget-or-adaptive)). Without it
-  `enable_thinking: true` is sent as before, and those models answer with a `400`.
+First what may need a change in your configuration or your tools, then what works
+now and did not before.
+
+- **A `*` in a model name now stands for a family of models**
+  ([how](configuration.md#families-of-models)). It was a character like others.
+  Concerns routes with a `*` in a `virtual_model` or an `alias`: it is refused
+  anywhere but at the end of a `virtual_model`, and there with a `real_model`, an
+  `alias` or an `auto_route`. Rename such a route, or make it a family.
+- **Sessions of coding clients spread over a group.** Concerns groups without an
+  `affinity.key`, and those with `key: first_user_message` and no
+  `max_content_bytes` (or 0). Sessions were told apart by the first 2048 bytes of
+  the first message, which for coding clients are often the same in every session,
+  so all went to one backend. The new default `key: session` uses the session ID
+  that Claude Code sends, and for other clients the whole first message.
+  `first_user_message` reads the whole message too.
+  - The provider's prompt cache is used less at first, so input tokens cost more for
+    a while: each backend builds its own cache of the beginning that sessions share.
+  - A client without a session ID that changes its first message after byte 2048
+    between turns now changes the backend too.
+  - To keep the old behaviour, set
+    `affinity: {key: first_user_message, max_content_bytes: 2048}`.
+- **The metric label `model` is `(unrouted)` for a request without a route.** Concerns
+  dashboards and alerts, if `passthrough_unrouted` is on. The label was the name the
+  caller sent, so one caller could create any number of time series. For the figures
+  of a model, give it a route or a family. Usage events still have the name.
+- **The proxy's own errors have the format of the caller's API.** Concerns programs
+  that read errors on `/v1/messages` or `/api/*`: all errors had the OpenAI format,
+  and now Anthropic and Ollama clients can show the message. Read the status instead
+  of `error.type` `proxy_error`. The statuses and the OpenAI format are the same,
+  except that a request body `null` gets a 400, not a 404. `inject_minimal_response`
+  answers in the caller's format too, as a stream if one was asked for.
+- **The log at levels 0 to 2 has less of what the caller sends.** Concerns tools that
+  read the log. Values of `anthropic-beta`, `Accept` and similar headers, header names
+  and clients (`User-Agent`) appear only when the proxy or your configuration knows
+  them; of the others the log has the number or the length, and so it does of an
+  object in a parameter ([details](logging.md#what-each-level-may-contain)). To see a
+  header of your own by name, use it in a `headers` rule.
+- **A `stream` that is not `true`, `false` or `null` gets a 400.** Concerns clients
+  that send `"true"` or `1`: a tolerant backend streamed for them without having been
+  asked for its token counts. `null` counts as not given, so the route's `defaults`
+  and the endpoint's own default apply. `stream` or `stream_options` in other letters
+  (`Stream`) is dropped, and so is `stream` in Ollama's `options`.
+- **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored.
+  Check that yours is at least 1024 and less than `max_tokens`: Anthropic refuses
+  other values. A clamp also lowers a larger `budget_tokens` in a caller's own
+  `thinking`.
 - **`enable_thinking: true` works without a `thinking_budget` on Anthropic.** The
-  caller's whole `max_tokens` was the budget, which Anthropic always refuses. Now it is
-  8000, or less to leave 1024 tokens for the answer. With a `max_tokens` under 2048
+  caller's whole `max_tokens` was the budget, which Anthropic always refuses. Now it
+  is 8000, or less to leave 1024 tokens for the answer. With a `max_tokens` under 2048
   there is no thinking; if the route clamps or injects it, or the caller asks for it,
   the proxy answers with a `400`.
-- **A clamp of `thinking_budget` limits a caller's own `thinking`.** A larger
-  `budget_tokens` is lowered to it; it was passed on.
-- **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored,
-  and the budget was chosen as if there were none. Check that yours is at least
-  1024 and less than `max_tokens`; Anthropic refuses other values.
-- **The log at levels 0 to 2 has less of what the caller sends.** Values of
-  `anthropic-beta`, `Accept` and similar headers, header names and clients
-  (`User-Agent`) appear only when the proxy or your configuration knows them; of the
-  others the log has the number or the length. So does an object in a parameter
-  ([details](logging.md#what-each-level-may-contain)). To see a header of your own
-  by name, use it in a `headers` rule.
+- **Models after Claude 4.6 need `thinking_form: adaptive` on their route**
+  ([how](configuration.md#thinking_form-budget-or-adaptive)) if `enable_thinking` is
+  used: they refuse a thinking budget. Without the new setting they answer with a
+  `400`, as before.
+- **Tokens are counted by the form of the answer, not of the request.** An answer in
+  the other form than was asked for, such as a stream after `stream: false`, had no
+  tokens counted. Neither had usage in a stream's last line without a line end, or an
+  answer that begins with a byte order mark. So the counts can rise.
+  - Such a stream is also watched for loops and passed on as it comes. The exception
+    is an Ollama stream that nobody asked for and that is not labeled as one
+    (`application/x-ndjson`), for example as JSON: its tokens are counted, but it is
+    held whole, up to `max_response_body_mb`, and not watched.
+  - One JSON object in answer to `stream: true` is limited by `max_response_body_mb`
+    (256), no longer by `max_response_line_mb` (16), and a copy is held until its end.
+  - Two rare Ollama answers are no longer counted. Both are one object that nobody
+    asked to stream, wrongly labeled `application/x-ndjson`: one with more than 4096
+    blanks after its `{`, and one in a single line over `max_response_line_mb`, which
+    is also cut off.
+  - For programs that embed the proxy: `UsageEvent.Streamed` says what the answer was,
+    `Decision.Stream` what was asked for. The request journal's `streaming` is still
+    what was asked for.
+- **`stream` in a route's `defaults`, `clamp` or `inject` works fully.** The backend
+  got it, but tokens were not counted and stream loop detection did not run. For
+  Ollama it had no effect. Now such a route turns streaming on or off, and the caller
+  gets the form of answer that the route sets.
 - **`stream_options` is removed from an OpenAI request without a stream,** where
   OpenAI refuses it. So a route can turn streaming off for clients that send it.
 - **A `model` in a route's `inject`** is now the real model in usage events and
   metrics too. For Ollama it was put under `options`, and the request had no model.
-- **`stream` in Ollama's `options` is dropped.** It replaced the caller's own `stream`.
 - **Embeddings are never read as a stream,** also when the caller sends
   `stream: true`.
-- **The proxy's own errors have the format of the caller's API** (Anthropic, OpenAI or
-  Ollama), so that its client shows the message: unknown model, missing
-  `server.api_key`, invalid JSON, a request that is too large, no backend, a failed
-  backend and so on. They had the OpenAI format for all. The statuses are the same,
-  and so is the OpenAI format. A program that reads `error.type` `proxy_error` on
-  `/v1/messages` or `/api/*` has to read the status instead.
-- **`inject_minimal_response` answers in the format of the caller's API,** as a stream
-  if one was asked for, and names the model.
-- **Sessions of Claude Code are told apart in a group.** The new default
-  `affinity.key: session` uses the session ID it sends. Other clients are told apart
-  by their whole first message, not by its first 2048 bytes, which for coding clients
-  are often the same in every session. This also changes a configured
-  `key: first_user_message` without a `max_content_bytes`, or with 0: it read 2048
-  bytes and now reads the whole message.
-  - After the upgrade, sessions that all went to one backend spread over the group.
-    The provider's prompt cache is used less at first, so input tokens cost more for a
-    while: each backend builds its own cache of the beginning that sessions share.
-  - A client without a session ID that changes its first message after byte 2048
-    between turns now changes the backend too.
-  - `affinity: {key: first_user_message, max_content_bytes: 2048}` gives the old
-    behaviour.
 - **`drop_empty_content` lets tool use pass.** With it on, an OpenAI or Ollama
   assistant message with `tool_calls` and no text was refused, and so was a `tool`
-  message without output. Now they are sent on. If your provider rejects them, the
-  caller gets the provider's error.
-- A request body `null` gets a 400, not a 404.
+  message without output. If your provider rejects them, the caller gets the
+  provider's error.
 
 ## After v0.5.13
 
