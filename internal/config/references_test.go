@@ -7,7 +7,7 @@ import (
 	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
-// Files with a reference to nothing still load, with a warning for each, and
+// Files with a reference that leads nowhere still load, with a warning for each, and
 // are refused in strict mode.
 func TestReferences_WarnAndRefuseInStrictMode(t *testing.T) {
 	const base = `
@@ -30,6 +30,8 @@ routes:
 		"backend_group":    {"backend_group: g", "backend_group: gg", `route "m": there is no group "gg"`},
 		"auto_route text":  {"text: m", "text: mm", `route "auto": auto_route.text names no route: "mm"`},
 		"auto_route image": {"vision: other", "vision: mm", `route "auto": auto_route.vision names no route: "mm"`},
+		"auto_route twice": {"routes:\n", "routes:\n  - {virtual_model: first, auto_route: {text: m, vision: auto}}\n",
+			`route "first": auto_route.vision names a route with an auto_route of its own: "auto"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := []byte(strings.Replace(base, tc.old, tc.repl, 1))
@@ -44,5 +46,39 @@ routes:
 				t.Errorf("strict mode: %v", err)
 			}
 		})
+	}
+}
+
+// A window of any length loads. Over a year it is cut, with a warning, before
+// it can overflow; a backend without a timeout counts as one with the default.
+func TestFlowWindow_Limits(t *testing.T) {
+	const year = 365 * 24 * 3600
+	for _, tc := range []struct {
+		flow, backend string
+		want          int
+		warned        bool
+	}{
+		{"window_mode: fixed, window_fixed_seconds: 9999999999", "", year, true},
+		{"window_mode: fixed, window_fixed_seconds: 9223372036854775807", "", year, true},
+		{"window_multiplier: 100000000", "", year, true},
+		{"window_multiplier: 1e300", "", year, true},
+		{"window_multiplier: .inf", "", year, true},
+		{"window_mode: fixed, window_fixed_seconds: 31536000", "", year, false},
+		{"window_multiplier: 2", ", timeout_seconds: -1", 600, false},
+	} {
+		cfg, err := Parse([]byte(`
+backends: [{id: a, type: openai, base_url: "https://h", group: g`+tc.backend+`}]
+groups: {g: {monitoring: {flow_tracking: {`+tc.flow+`}}}}
+`), Strict())
+		if err != nil {
+			t.Errorf("%s: %v", tc.flow, err)
+			continue
+		}
+		if got := cfg.GetFlowWindowDuration(cfg.Groups["g"], cfg.Backends[0].TimeoutSeconds); got != tc.want {
+			t.Errorf("%s%s: %d s, want %d", tc.flow, tc.backend, got, tc.want)
+		}
+		if warned := len(cfg.Warnings()) == 1; warned != tc.warned {
+			t.Errorf("%s: warnings %q", tc.flow, cfg.Warnings())
+		}
 	}
 }

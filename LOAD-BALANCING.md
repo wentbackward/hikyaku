@@ -195,7 +195,7 @@ type BackendState struct {
     InFlight             atomic.Int64  // requests currently being proxied
 
     // Flow tracking (rolling window)
-    Flow                 *FlowStats    // dispatched, completed, success, failure, timeout, stalled
+    Flow                 *FlowStats    // in the window: completed, success, timeout, TTFT; and stalled
 }
 ```
 

@@ -48,7 +48,7 @@ func (ac *aliveChecker) checkAlive(baseURL string, probes []config.AliveProbe) b
 // lightweightChatProbe sends a minimal chat completion request (max_tokens: 1)
 // to validate the full inference pipeline.
 func (ac *aliveChecker) lightweightChatProbe(url string, timeoutSec int) bool {
-	timeout := time.Duration(timeoutSec) * time.Second
+	timeout := seconds(timeoutSec)
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
@@ -91,7 +91,7 @@ func (ac *aliveChecker) lightweightChatProbe(url string, timeoutSec int) bool {
 
 // httpGetProbe sends a GET request to validate HTTP connectivity.
 func (ac *aliveChecker) httpGetProbe(url string, timeoutSec int) bool {
-	timeout := time.Duration(timeoutSec) * time.Second
+	timeout := seconds(timeoutSec)
 	if timeout == 0 {
 		timeout = 2 * time.Second
 	}

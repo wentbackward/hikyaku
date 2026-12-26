@@ -33,7 +33,7 @@ func newHCClient(cfg *config.Config, rt http.RoundTripper) *hcClient {
 			MaxIdleConns:        tc.MaxIdleConns,
 			MaxIdleConnsPerHost: tc.MaxIdleConnsPerHost,
 			MaxConnsPerHost:     0,
-			IdleConnTimeout:     time.Duration(tc.IdleConnTimeout) * time.Second,
+			IdleConnTimeout:     seconds(tc.IdleConnTimeout),
 			TLSClientConfig:     sectls.ClientConfig(cfg.MinTLS()),
 		},
 	}

@@ -6,7 +6,8 @@ import "strings"
 // although they lead nowhere. They are warnings, and errors in strict mode.
 
 // brokenReferences returns one line for each backend id that is used more than
-// once and for each name of a group or route that does not exist.
+// once, for each name of a group or route that does not exist, and for each
+// auto_route that leads to another one, which the router does not follow.
 func (c *Config) brokenReferences() []string {
 	var out []string
 	add := func(parts ...string) { out = append(out, strings.Join(parts, "")) }
@@ -22,9 +23,13 @@ func (c *Config) brokenReferences() []string {
 			add(`backend "`, b.ID, `": there is no group "`, b.Group, `"`)
 		}
 	}
-	names := make(map[string]bool, len(c.Routes))
-	for _, name := range c.VirtualModels() {
-		names[name] = true
+	routes := make(map[string]*Route, len(c.Routes))
+	for i := range c.Routes {
+		r := &c.Routes[i]
+		routes[r.VirtualModel] = r
+		for _, alias := range r.Alias {
+			routes[alias] = r
+		}
 	}
 	for i := range c.Routes {
 		r := &c.Routes[i]
@@ -35,8 +40,11 @@ func (c *Config) brokenReferences() []string {
 			continue
 		}
 		for _, target := range []struct{ key, name string }{{"text", r.AutoRoute.Text}, {"vision", r.AutoRoute.Vision}} {
-			if !names[target.name] {
+			switch to := routes[target.name]; {
+			case to == nil:
 				add(`route "`, r.VirtualModel, `": auto_route.`, target.key, ` names no route: "`, target.name, `": its requests fail`)
+			case to.AutoRoute != nil:
+				add(`route "`, r.VirtualModel, `": auto_route.`, target.key, ` names a route with an auto_route of its own: "`, target.name, `": its requests fail`)
 			}
 		}
 	}

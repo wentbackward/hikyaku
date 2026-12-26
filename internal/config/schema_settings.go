@@ -182,8 +182,8 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(FlowTrackingConfig{}): {
 		"window_mode":          {text: "Length of the window: multiplier for a multiple of the backend's timeout_seconds, fixed for window_fixed_seconds. Any other value counts as multiplier.", values: []string{"multiplier", "fixed"}},
-		"window_multiplier":    {text: "The window as a multiple of timeout_seconds.", min: limit(0)},
-		"window_fixed_seconds": {text: "The window in seconds, in the mode fixed.", min: limit(0)},
+		"window_multiplier":    {text: "The window as a multiple of timeout_seconds, at most a year.", min: limit(0)},
+		"window_fixed_seconds": {text: "The window in seconds, in the mode fixed. At most a year.", min: limit(0)},
 	},
 	reflect.TypeOf(RecoveryConfig{}): {
 		"retry_delay_seconds": {text: "Seconds before an unhealthy backend is tried again.", min: limit(0)},
@@ -318,7 +318,7 @@ func schemaRules(hardened bool) []Rule {
 		Rule{ID: "unique_backend_ids", Settings: []string{"backends[].id"}, StrictOnly: true,
 			Text: "A backend id is used once. Routes and groups reach only the last backend with an id."},
 		Rule{ID: "known_names", Settings: []string{"backends[].group", "routes[].backend_group", "routes[].auto_route.text", "routes[].auto_route.vision"},
-			StrictOnly: true, Text: "The group of a backend, the backend_group of a route and the routes of auto_route exist."})
+			StrictOnly: true, Text: "The group of a backend, the backend_group of a route and the routes of auto_route exist, and those have no auto_route of their own."})
 	gateway, metrics := "The gateway needs server.tls.cert and server.tls.key, or allow_plaintext.",
 		"Metrics on an address that other machines can reach need tls.cert and tls.key, or allow_plaintext."
 	if hardened {

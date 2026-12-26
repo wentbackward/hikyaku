@@ -32,17 +32,21 @@ still loads.
   applies also when the metrics come up later (it was 5 seconds then), and
   `stale_threshold_seconds` also for `least_loaded` (it was 30). The first read
   uses `scrape_timeout_seconds` and the same address as the later ones, so for a
-  `base_url` with a path scraping starts at once, not after the first retry.
+  `base_url` with a path scraping starts at once, not after the first retry. The
+  first read is part of the start and of each reload, one backend after another:
+  each backend that does not answer delays them by up to `scrape_timeout_seconds`
+  (it was 3 seconds, which is still the default).
 - **New warnings, which will become errors.** A backend `id` that is used more than
-  once, and the name of a group or route that does not exist, are named in the log
-  at the start. A later version will refuse them. `CONFIG_STRICT=true` does so now
+  once, the name of a group or route that does not exist, and an `auto_route` that
+  leads to another `auto_route` are named in the log at the start. A later version will refuse them. `CONFIG_STRICT=true` does so now
   ([strict mode](configuration.md#strict-mode)).
 - **Success and timeout rates of a backend cover only the `flow_tracking` window.**
   They covered everything since the start of the proxy; now the window, by default
   twice the backend's `timeout_seconds` (10 minutes). So an old failure stops
   counting against a backend when `least_loaded` or `sticky_least_loaded` looks for
   the least loaded one, and a new one weighs more on a proxy that has run for long.
-  The score is computed as before.
+  The score is computed as before. A window over a year is cut to a year, with a
+  warning.
 - **More settings work that had no effect.** Check them if your file has them:
   - `context_length` of a route is shown in `/v1/models`;
   - `monitoring.alive.unhealthy_after` counts for alive checks (without it

@@ -183,8 +183,8 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `window_mode` | string | `multiplier` | `multiplier`, `fixed` | yes | Length of the window: multiplier for a multiple of the backend's timeout_seconds, fixed for window_fixed_seconds. Any other value counts as multiplier. |
-| `window_multiplier` | number | `2` | 0 or more; 0 is unset | yes | The window as a multiple of timeout_seconds. |
-| `window_fixed_seconds` | integer | `300` | 0 or more; 0 is unset | yes | The window in seconds, in the mode fixed. |
+| `window_multiplier` | number | `2` | 0 or more; 0 is unset | yes | The window as a multiple of timeout_seconds, at most a year. |
+| `window_fixed_seconds` | integer | `300` | 0 or more; 0 is unset | yes | The window in seconds, in the mode fixed. At most a year. |
 
 ## `load_balancing.recovery`
 
@@ -421,8 +421,8 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `window_mode` | string | from `load_balancing.flow_tracking.window_mode` | `multiplier`, `fixed` | yes | Length of the window: multiplier for a multiple of the backend's timeout_seconds, fixed for window_fixed_seconds. Any other value counts as multiplier. |
-| `window_multiplier` | number | from `load_balancing.flow_tracking.window_multiplier` | 0 or more; 0 is unset | yes | The window as a multiple of timeout_seconds. |
-| `window_fixed_seconds` | integer | from `load_balancing.flow_tracking.window_fixed_seconds` | 0 or more; 0 is unset | yes | The window in seconds, in the mode fixed. |
+| `window_multiplier` | number | from `load_balancing.flow_tracking.window_multiplier` | 0 or more; 0 is unset | yes | The window as a multiple of timeout_seconds, at most a year. |
+| `window_fixed_seconds` | integer | from `load_balancing.flow_tracking.window_fixed_seconds` | 0 or more; 0 is unset | yes | The window in seconds, in the mode fixed. At most a year. |
 
 ## `groups.*.monitoring.recovery`
 
@@ -477,4 +477,4 @@ The hardened build adds:
 It warns when one of these is broken, and refuses the configuration in [strict mode](configuration.md#strict-mode):
 
 - A backend id is used once. Routes and groups reach only the last backend with an id.
-- The group of a backend, the backend_group of a route and the routes of auto_route exist.
+- The group of a backend, the backend_group of a route and the routes of auto_route exist, and those have no auto_route of their own.

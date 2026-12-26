@@ -333,3 +333,34 @@ func TestFlowTracking_ScoreInsideTheWindowIsUnchanged(t *testing.T) {
 		}
 	})
 }
+
+// Numbers of seconds that a time.Duration cannot hold mean "never". They
+// neither panic nor come out negative, and requests are still counted.
+func TestHugeSeconds(t *testing.T) {
+	const huge = "9223372036854775807"
+	for _, metricsDown := range []bool{false, true} { // down: scraping starts after a retry
+		synctest.Test(t, func(t *testing.T) {
+			rt := &fakeBackends{}
+			rt.set("a.invalid/metrics", metricsDown)
+			rt.set("b.invalid/metrics", metricsDown)
+			b := New(twoBackends(t, `strategy: least_loaded, metrics_scrape: {enabled: auto, interval_seconds: `+huge+`, stale_threshold_seconds: `+huge+`},
+    monitoring: {metrics: {startup_retries: 1, startup_backoff_seconds: 5}, recovery: {retry_delay_seconds: `+huge+`, ramp_up_seconds: `+huge+`},
+      flow_tracking: {window_mode: fixed, window_fixed_seconds: `+huge+`}}`), WithTransport(rt),
+				WithPanicCount(func(where string) { t.Errorf("a panic in %s", where) }))
+			defer b.Stop()
+			rt.set("a.invalid/metrics", false)
+			rt.set("b.invalid/metrics", false)
+			time.Sleep(time.Hour)
+			synctest.Wait()
+
+			b.Dispatch("a")
+			b.Complete("a", true, false, 0)
+			if got := b.groups["g"].States["a"].Flow.GetStats().Completed; got != 1 {
+				t.Errorf("%d requests counted, want 1", got)
+			}
+			if got := selected(t, b, ""); got != "a" {
+				t.Errorf("selected %s: the metrics, by which b has more load, count as stale", got)
+			}
+		})
+	}
+}

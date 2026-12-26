@@ -100,7 +100,7 @@ func (b *BackendState) recover(rampUpSeconds int) {
 	}
 	b.Healthy = true
 	b.RampingUp = rampUpSeconds > 0
-	b.RampUpEnd = time.Now().Add(time.Duration(rampUpSeconds) * time.Second)
+	b.RampUpEnd = time.Now().Add(seconds(rampUpSeconds))
 }
 
 // RecordFailure increments the failure counter and marks unhealthy
@@ -128,7 +128,7 @@ func (b *BackendState) RecordDispatchFailure(cooldownSeconds int) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.RecentFailureUntil = time.Now().Add(time.Duration(cooldownSeconds) * time.Second)
+	b.RecentFailureUntil = time.Now().Add(seconds(cooldownSeconds))
 }
 
 // IsFailing returns true if the backend is in a recent-failure cooldown window.
@@ -175,7 +175,7 @@ func (b *BackendState) ShouldRetry(retryDelaySec int) bool {
 	if retryDelaySec <= 0 {
 		return true
 	}
-	return time.Since(b.UnhealthySince) >= time.Duration(retryDelaySec)*time.Second
+	return time.Since(b.UnhealthySince) >= seconds(retryDelaySec)
 }
 
 // UpdateMetrics stores freshly scraped metrics for this backend.

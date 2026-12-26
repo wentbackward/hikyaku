@@ -26,7 +26,7 @@ type flowCounts struct {
 
 // NewFlowStats creates a new FlowStats tracker with the given window duration.
 func NewFlowStats(windowSeconds int) *FlowStats {
-	return &FlowStats{slot: time.Duration(max(windowSeconds, 1)) * time.Second / flowSlots}
+	return &FlowStats{slot: seconds(max(windowSeconds, 1)) / flowSlots}
 }
 
 // Dispatch records that a request was sent to this backend.

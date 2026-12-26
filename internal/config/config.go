@@ -386,6 +386,7 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 	if len(broken) > 0 && o.strict {
 		return nil, errorf("%s", logSafe(strings.Join(broken, "; ")))
 	}
+	warnLongWindows(&cfg)
 	for _, line := range broken {
 		cfg.warnings = append(cfg.warnings, line+". A later version will refuse this.")
 	}
@@ -435,6 +436,23 @@ func warnWithoutEffect(cfg *Config) {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Groups)) {
 		if g := cfg.Groups[name]; g != nil && g.Overload.StaleMetricsAction != "" {
 			cfg.warnings = append(cfg.warnings, fmt.Sprintf("group %q: overload.stale_metrics_action has no effect; metrics older than stale_threshold_seconds are never used", name))
+		}
+	}
+}
+
+// defaultTimeoutSeconds is the timeout_seconds of a backend that sets none.
+const defaultTimeoutSeconds = 300
+
+// maxFlowWindow is the longest flow_tracking window, in seconds: a year.
+const maxFlowWindow = 365 * 24 * 3600
+
+// warnLongWindows adds a warning for each group whose window is cut.
+func warnLongWindows(cfg *Config) {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Groups)) {
+		if slices.ContainsFunc(cfg.GroupBackends(name), func(b *Backend) bool {
+			return cfg.flowWindow(cfg.Groups[name], b.TimeoutSeconds) > maxFlowWindow
+		}) {
+			cfg.warnings = append(cfg.warnings, fmt.Sprintf("group %q: the flow_tracking window is longer than a year; a year is used", name))
 		}
 	}
 }
@@ -615,7 +633,7 @@ func applyDefaults(cfg *Config, set explicitPorts) {
 	}
 	for i := range cfg.Backends {
 		if cfg.Backends[i].TimeoutSeconds == 0 {
-			cfg.Backends[i].TimeoutSeconds = 300
+			cfg.Backends[i].TimeoutSeconds = defaultTimeoutSeconds
 		}
 		if u, err := url.Parse(cfg.Backends[i].BaseURL); err == nil {
 			cfg.Backends[i].BaseURL = u.String()
@@ -1198,11 +1216,19 @@ func (c *Config) GetRecovery(group *GroupConfig) RecoveryConfig {
 }
 
 // GetFlowWindowDuration returns the flow tracking window, in seconds, of a
-// backend with the given timeout.
+// backend with the given timeout: at most a year.
 func (c *Config) GetFlowWindowDuration(group *GroupConfig, timeoutSeconds int) int {
+	return int(min(c.flowWindow(group, timeoutSeconds), maxFlowWindow))
+}
+
+// flowWindow is the window as configured. It may be too long for an int.
+func (c *Config) flowWindow(group *GroupConfig, timeoutSeconds int) float64 {
 	ft := c.GetFlowTracking(group)
 	if ft.WindowMode == "fixed" {
-		return ft.WindowFixedSec
+		return float64(ft.WindowFixedSec)
 	}
-	return int(ft.WindowMultiplier * float64(timeoutSeconds))
+	if timeoutSeconds <= 0 { // no timeout
+		timeoutSeconds = defaultTimeoutSeconds
+	}
+	return ft.WindowMultiplier * float64(timeoutSeconds)
 }

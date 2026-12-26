@@ -22,8 +22,10 @@ warning, at startup and on each reload:
 - a setting that does not exist, and anything after the first YAML document;
 - a backend `id` that is used more than once (routes and groups reach only the last one);
 - the name of a group or route that does not exist, in a backend's `group`, or in
-  a route's `backend_group` or `auto_route`. Later versions will refuse these two
-  without strict mode too.
+  a route's `backend_group` or `auto_route`;
+- an `auto_route` that leads to a route with an `auto_route` of its own.
+
+Later versions will refuse the last three without strict mode too.
 
 A value that is no boolean stops the start. For an embedding program there is
 [an option](#embedding-the-schema-and-strict-settings).
@@ -387,7 +389,7 @@ Route based on message content without the client choosing a model:
       vision: my-vision           # images, video, documents
 ```
 
-The proxy inspects message content parts. If any non-text content is found (image_url, video, document, file), it routes to the vision target. Otherwise, text.
+The proxy inspects message content parts. If any non-text content is found (image_url, video, document, file), it routes to the vision target. Otherwise, text. A target may not have an `auto_route` itself: such requests fail.
 
 ### `enable_thinking` translation
 
