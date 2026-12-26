@@ -206,3 +206,47 @@ func TestDropEmptyContent_ReadsLists(t *testing.T) {
 		})
 	}
 }
+
+// drop_empty_content lets ordinary tool use pass on every protocol: a call
+// without text, and a tool that printed nothing. What is empty stays refused.
+func TestDropEmptyContent_LetsToolUsePass(t *testing.T) {
+	const (
+		call       = `"tool_calls":[{"id":"t","type":"function","function":{"name":"f","arguments":"{}"}}]`
+		ollamaCall = `"tool_calls":[{"function":{"name":"f","arguments":{}}}]`
+	)
+	for _, tc := range []struct {
+		name, path, typ, message string
+		refused                  bool
+	}{
+		{"call, null", "/v1/chat/completions", "openai", `{"role":"assistant","content":null,` + call + `}`, false},
+		{"call, empty text", "/v1/chat/completions", "openai", `{"role":"assistant","content":"",` + call + `}`, false},
+		{"call, no content", "/v1/chat/completions", "openai", `{"role":"assistant",` + call + `}`, false},
+		{"result, empty text", "/v1/chat/completions", "openai", `{"role":"tool","tool_call_id":"t","content":""}`, false},
+		{"result, empty list", "/v1/chat/completions", "openai", `{"role":"tool","tool_call_id":"t","content":[]}`, false},
+		{"call", "/v1/messages", "anthropic", `{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{}}]}`, false},
+		{"result", "/v1/messages", "anthropic", `{"role":"user","content":[{"type":"tool_result","tool_use_id":"t"}]}`, false},
+		{"result, empty text", "/v1/messages", "anthropic", `{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":""}]}`, false},
+		{"call", "/api/chat", "ollama", `{"role":"assistant","content":"",` + ollamaCall + `}`, false},
+		{"result", "/api/chat", "ollama", `{"role":"tool","tool_name":"f","content":""}`, false},
+
+		{"empty list of calls", "/v1/chat/completions", "openai", `{"role":"assistant","content":null,"tool_calls":[]}`, true},
+		{"null calls", "/v1/chat/completions", "openai", `{"role":"assistant","content":"","tool_calls":null}`, true},
+		{"empty list of calls", "/api/chat", "ollama", `{"role":"assistant","content":"","tool_calls":[]}`, true},
+		{"empty assistant", "/v1/chat/completions", "openai", `{"role":"assistant","content":""}`, true},
+		{"empty user", "/api/chat", "ollama", `{"role":"user","content":""}`, true},
+		{"empty assistant", "/v1/messages", "anthropic", `{"role":"assistant","content":[]}`, true},
+	} {
+		t.Run(tc.typ+" "+tc.name, func(t *testing.T) {
+			up := newLoginUpstream(t, nil)
+			s := newCredServer(t, up.URL, tc.typ, "\n  drop_empty_content: true", "", "")
+			rec := serveLogin(s, tc.path, conversation(userMessage(`"hi"`), tc.message, userMessage(`"go on"`)), nil)
+			want := http.StatusOK
+			if tc.refused {
+				want = http.StatusBadRequest
+			}
+			if rec.Code != want {
+				t.Errorf("status %d, want %d: %s", rec.Code, want, rec.Body)
+			}
+		})
+	}
+}

@@ -38,6 +38,9 @@ func Measure(msg map[string]interface{}) (text int, other bool) {
 	if images, _ := msg["images"].([]interface{}); len(images) > 0 {
 		other = true
 	}
+	if calls, _ := msg["tool_calls"].([]interface{}); len(calls) > 0 {
+		other = true
+	}
 	return text, other
 }
 

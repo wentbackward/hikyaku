@@ -21,6 +21,10 @@ still loads, unless an entry here says otherwise.
   `stream: true`.
 - **The error for an unknown model has the format of the caller's API** (Anthropic,
   OpenAI or Ollama). It had the OpenAI format for all. The status is still 404.
+- **`drop_empty_content` lets tool use pass.** With it on, an OpenAI or Ollama
+  assistant message with `tool_calls` and no text was refused, and so was a `tool`
+  message without output. Now they are sent on. If your provider rejects them, the
+  caller gets the provider's error.
 - A request body `null` gets a 400, not a 404.
 
 ## After v0.5.13

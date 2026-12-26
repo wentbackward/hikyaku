@@ -1225,9 +1225,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 
 	// ── Drop empty messages ────────────────────────────────────────────────
-	// Some clients (OpenClaw) send assistant messages with content: null when
-	// the assistant makes tool_calls but produces no text. Dropping these
-	// prevents upstream rejection from vendors like Together AI.
+	// Some providers reject a message with nothing in it; the operator can have
+	// such a request refused here. Ordinary tool use is not empty.
 	// Toggle cascade: route > backend > global (default false).
 	var route *config.Route
 	if res != nil {
@@ -2485,6 +2484,9 @@ func checkEmptyMessages(cfg *config.Config, route *config.Route, backend *config
 		m, ok := raw.(map[string]interface{})
 		if !ok {
 			continue
+		}
+		if m["role"] == "tool" {
+			continue // a tool may have no output
 		}
 		if text, other := msgcontent.Measure(m); text == 0 && !other {
 			return fmt.Errorf("%w: message[%d] (role=%s) has empty content", ErrEmptyContent, i, logRole(m["role"]))
