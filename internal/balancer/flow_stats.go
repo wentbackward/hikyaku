@@ -84,8 +84,11 @@ func (fs *FlowStats) GetStats() (stats FlowSnapshot) {
 	stats.SuccessRate = 1
 	if stats.Completed > 0 {
 		stats.SuccessRate = float64(stats.Success) / float64(stats.Completed)
-		stats.TimeoutRate = float64(stats.Timeout) / float64(stats.Completed)
 		stats.AvgTTFTMs = sumTTFTMs / float64(stats.Completed)
+	}
+	// Of all requests sent: many open ones make a timeout weigh less.
+	if sent := stats.Completed + fs.open; sent > 0 {
+		stats.TimeoutRate = float64(stats.Timeout) / float64(sent)
 	}
 	return stats
 }

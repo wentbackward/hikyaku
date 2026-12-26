@@ -3,6 +3,8 @@ package balancer
 import (
 	"errors"
 	"io"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -282,4 +284,52 @@ func TestAliveUnhealthyAfter(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The window is all that flow_tracking changes: while everything that happened
+// is inside it, the load score is the one computed from the counts since the
+// start, also with requests that are still open.
+func TestFlowTracking_ScoreInsideTheWindowIsUnchanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rnd := rand.New(rand.NewPCG(1, 2))
+		st := NewBackendState("a", "http://a.invalid", 2, 600)
+		var sent, completed, success, timeout int
+		for range 500 { // 500 s of a window of 600 s
+			time.Sleep(time.Second)
+			switch n := rnd.IntN(10); {
+			case n < 5 || sent == completed:
+				st.InFlight.Add(1)
+				st.Flow.Dispatch()
+				sent++
+			case n == 5: // never sent after all
+				st.InFlight.Add(-1)
+				st.Flow.Withdraw()
+				sent--
+			default:
+				ok, timedOut := n > 7, n == 7
+				st.InFlight.Add(-1)
+				st.Flow.Complete(ok, timedOut, 0)
+				completed++
+				if ok {
+					success++
+				}
+				if timedOut {
+					timeout++
+				}
+			}
+
+			successRate, timeoutRate := 1.0, 0.0
+			if completed > 0 {
+				successRate = float64(success) / float64(completed)
+			}
+			if sent > 0 {
+				timeoutRate = float64(timeout) / float64(sent)
+			}
+			open := float64(sent - completed)
+			want := (open*(1+(1-successRate)*2)*(1+timeoutRate*3) + open*3) / 2
+			if got := loadScore(st, time.Minute); math.Abs(got-want) > 1e-9 {
+				t.Fatalf("%d sent, %d completed, %d ok, %d timeouts: score %v, want %v", sent, completed, success, timeout, got, want)
+			}
+		}
+	})
 }
