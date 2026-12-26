@@ -3,7 +3,7 @@
 What changes for a configuration that already loads. Every old configuration
 still loads.
 
-## Unreleased
+## After v0.5.13
 
 - **A `clamp` of `enable_thinking` holds under other names too.** A caller's `thinking`
   (on all backends) or `think` (Ollama) that contradicts the clamp is removed; it
@@ -19,8 +19,6 @@ still loads.
   neither do `401`, `403`, `404` and `429`; those then move no session either, also
   when `failover_on_status_codes` lists them. With the backend's own `api_key` they
   count as before ([table](configuration.md#health-signals)).
-
-## After v0.5.13
 
 - **`server.min_tls_version` now works in the default build too.** Only the
   hardened build enforced it. A file that says `"1.3"` now really refuses clients
