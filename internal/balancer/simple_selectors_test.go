@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"testing"
+	"time"
 )
 
 func TestSingleSelector(t *testing.T) {
@@ -65,7 +66,7 @@ func TestNewSelector_Strategies(t *testing.T) {
 		"sticky_least_loaded": true, // returns nil (handled separately)
 	}
 	for strategy := range cases {
-		sel := NewSelector(strategy)
+		sel := NewSelector(strategy, time.Minute)
 		if strategy == "sticky_least_loaded" {
 			if sel != nil {
 				t.Errorf("sticky_least_loaded should return nil from NewSelector, got %T", sel)

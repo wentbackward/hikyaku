@@ -186,7 +186,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(RecoveryConfig{}): {
 		"retry_delay_seconds": {text: "Seconds before an unhealthy backend is tried again.", min: limit(0)},
-		"ramp_up_seconds":     {text: "Seconds after its recovery in which a backend gets no new sessions while another one can take them. Works only with strategy sticky_least_loaded, and only while health_check, metrics_scrape and alive checks are all off: any successful check ends it.", min: limit(0)},
+		"ramp_up_seconds":     {text: "Seconds after its recovery in which a backend gets no new sessions while another one can take them. Used by sticky_least_loaded.", min: limit(0)},
 	},
 	reflect.TypeOf(AliveConfig{}): {
 		"enabled":          {text: onOff + "false keeps the probes but does not run them.", values: []string{"true", "false"}},
@@ -285,9 +285,9 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(MetricsScrapeConfig{}): {
 		"enabled":                 {text: onOff + "auto is the same as true: when the metrics cannot be read, health checks are used and the metrics tried again. Any other value counts as false.", values: []string{"true", "false", "auto"}},
-		"interval_seconds":        {text: "Seconds between reads. When the metrics could not be read at startup and can be later, it is 5 whatever is set.", min: limit(0)},
+		"interval_seconds":        {text: "Seconds between reads.", min: limit(0)},
 		"path":                    {text: "Path of the metrics on the backend."},
-		"stale_threshold_seconds": {text: "Seconds after which metrics that were read are no longer used. Works only with strategy sticky_least_loaded: for least_loaded it is 30 whatever is set.", min: limit(0)},
+		"stale_threshold_seconds": {text: "Seconds after which metrics that were read are no longer used.", min: limit(0)},
 	},
 }
 

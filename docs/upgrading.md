@@ -20,3 +20,14 @@ still loads.
   `thinking`. To keep a value fixed, move it to `clamp`.
 - **A `clamp` of `max_completion_tokens` also holds against a caller's
   `max_tokens`**, which was sent instead of it.
+- **A backend that recovers ramps up.** With `sticky_least_loaded` it gets no new
+  session for `ramp_up_seconds` (default 60) while another backend can take them.
+  Any health, metrics or alive check used to end this at once. When the whole group
+  recovers together, sessions stay with the backend they get.
+- **`single` and `round_robin` follow the order of the backends in the file.** They
+  took them in a random order, so `single` did not stay with one backend.
+- **Metrics scraping keeps to its settings.** `metrics_scrape.interval_seconds`
+  applies also when the metrics come up later (it was 5 seconds then), and
+  `stale_threshold_seconds` also for `least_loaded` (it was 30). The first read
+  uses `scrape_timeout_seconds` and the same address as the later ones, so for a
+  `base_url` with a path scraping starts at once, not after the first retry.

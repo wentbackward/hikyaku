@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"errors"
+	"math/rand/v2"
 	"time"
 )
 
@@ -17,7 +18,7 @@ type Selector interface {
 // Lower is better. Uses scraped metrics when available, falls back to InFlight.
 // Incorporates flow statistics for quality-aware routing.
 // When multiple backends tie, uses keyHash to deterministically spread
-// assignments (0 means no spread — picks first in pool order).
+// assignments (0 means no key: any of them).
 func pickLeastLoaded(pool []*BackendState, staleThreshold time.Duration, keyHash uint64) *BackendState {
 	bestScore := loadScore(pool[0], staleThreshold)
 	tied := []*BackendState{pool[0]}
@@ -32,8 +33,8 @@ func pickLeastLoaded(pool []*BackendState, staleThreshold time.Duration, keyHash
 		}
 	}
 
-	if len(tied) == 1 || keyHash == 0 {
-		return tied[0]
+	if keyHash == 0 {
+		return tied[rand.IntN(len(tied))] //nolint:gosec // spreads load, no secret
 	}
 	// Hash-based spread among equally-loaded backends
 	return tied[keyHash%uint64(len(tied))]

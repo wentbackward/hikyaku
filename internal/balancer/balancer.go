@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,21 @@ type Group struct {
 	Cfg      *config.GroupConfig
 	Selector Selector
 	States   map[string]*BackendState // keyed by backend ID
+
+	order  []*BackendState // States in the order of the configuration
+	rampUp int             // recovery.ramp_up_seconds
+}
+
+// pool returns the backends for which keep is true, in the order of the
+// configuration.
+func (g *Group) pool(keep func(*BackendState) bool) []*BackendState {
+	out := make([]*BackendState, 0, len(g.order))
+	for _, st := range g.order {
+		if keep(st) {
+			out = append(out, st)
+		}
+	}
+	return out
 }
 
 // scrapeJob describes one metrics scrape target.
@@ -63,7 +79,6 @@ type scrapeJob struct {
 	staleThreshold time.Duration
 	engine         EngineType
 	failures       int
-	rampUpSec      int
 	retryDelaySec  int
 }
 
@@ -76,11 +91,11 @@ type healthJob struct {
 	interval      time.Duration
 	timeout       time.Duration
 	failures      int
-	rampUpSec     int
 	retryDelaySec int
 	// Metrics retry
 	metricsPath          string
-	metricsInterval      time.Duration
+	metricsInterval      time.Duration // between retries
+	scrapeInterval       time.Duration // once it works
 	metricsTimeout       time.Duration
 	metricsScrapeEnabled bool
 	transitedToScrape    bool
@@ -94,7 +109,6 @@ type aliveJob struct {
 	unhealthyAfter int
 	probes         []config.AliveProbe
 	failures       int
-	rampUpSec      int
 	retryDelaySec  int
 }
 
@@ -134,14 +148,18 @@ func New(cfg *config.Config, opts ...Option) *Balancer {
 			states[be.ID] = NewBackendState(be.ID, be.BaseURL, 1, windowSec)
 		}
 
+		order := make([]*BackendState, 0, len(states))
+		for _, be := range cfg.GroupBackends(name) {
+			if st := states[be.ID]; !slices.Contains(order, st) {
+				order = append(order, st)
+			}
+		}
+
 		log.Printf("[lb] group %-20s strategy=%-20s backends=[%s]", name, grpCfg.Strategy, strings.Join(backendIDs(cfg.GroupBackends(name)), ", "))
 
 		var selector Selector
+		staleThresh := time.Duration(grpCfg.GetStaleThreshold()) * time.Second
 		if grpCfg.Strategy == "sticky_least_loaded" {
-			staleThresh := time.Duration(grpCfg.GetStaleThreshold()) * time.Second
-			if staleThresh == 0 {
-				staleThresh = 30 * time.Second
-			}
 			selector = NewStickyLeastLoaded(
 				NewInMemoryStore(
 					time.Duration(grpCfg.Affinity.TTLSeconds)*time.Second,
@@ -152,13 +170,15 @@ func New(cfg *config.Config, opts ...Option) *Balancer {
 				staleThresh,
 			)
 		} else {
-			selector = NewSelector(grpCfg.Strategy)
+			selector = NewSelector(grpCfg.Strategy, staleThresh)
 		}
 
 		b.groups[name] = &Group{
 			Cfg:      grpCfg,
 			Selector: selector,
 			States:   states,
+			order:    order,
+			rampUp:   cfg.GetRecovery(grpCfg).RampUpSec,
 		}
 	}
 
@@ -202,25 +222,16 @@ func (b *Balancer) Select(groupName, key string, ctx *RequestContext) (*BackendS
 		return nil, fmt.Errorf("unknown group %q", groupName)
 	}
 
-	pool := make([]*BackendState, 0, len(grp.States))
-	for _, st := range grp.States {
-		if st.IsHealthy() {
-			pool = append(pool, st)
-		}
-	}
+	pool := grp.pool((*BackendState).IsHealthy)
 
 	if len(pool) == 0 {
 		// Last resort: include unhealthy backends that have passed the retry delay.
 		// Better to risk one failed request than return 503 to the client.
-		for _, st := range grp.States {
-			if !st.IsHealthy() && st.ShouldRetry(0) {
-				pool = append(pool, st)
-			}
-		}
+		pool = grp.pool(func(st *BackendState) bool { return !st.IsHealthy() && st.ShouldRetry(0) })
 		if len(pool) == 0 {
 			// Nothing available — force-include the first backend.
 			// It's been idle and disconnected; the next request will prove it alive (or not).
-			for _, st := range grp.States {
+			for _, st := range grp.order {
 				pool = append(pool, st)
 				log.Printf("[lb] group %-20s FORCE INCLUDE %-20s (all backends unhealthy, retry delay pending)", groupName, st.ID)
 				break
@@ -314,8 +325,8 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 		recovery := cfg.GetRecovery(healthCfg)
 
 		if scrapeCfg != nil {
-			scrapeURL := info.url + scrapeCfg.GetScrapePath()
-			timeout := 3 * time.Second
+			scrapeURL := resolveProbeURL(info.url, scrapeCfg.GetScrapePath())
+			timeout := time.Duration(cfg.GetMetricsConfig(scrapeCfg).ScrapeTimeoutSeconds) * time.Second
 			body, err := b.hc.scrapeMetrics(scrapeURL, timeout)
 
 			if err == nil && len(body) > 0 {
@@ -326,11 +337,7 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 					interval:       time.Duration(scrapeCfg.GetScrapeInterval()) * time.Second,
 					timeout:        timeout,
 					staleThreshold: time.Duration(scrapeCfg.GetStaleThreshold()) * time.Second,
-					rampUpSec:      recovery.RampUpSec,
 					retryDelaySec:  recovery.RetryDelaySec,
-				}
-				if job.interval <= 0 {
-					job.interval = 5 * time.Second
 				}
 				b.monitor(job.interval, func() { b.runScrapeAndHealth(job) })
 				continue
@@ -347,7 +354,6 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 				path:          healthCfg.HealthCheck.Path,
 				interval:      time.Duration(healthCfg.HealthCheck.IntervalSeconds) * time.Second,
 				timeout:       time.Duration(healthCfg.HealthCheck.TimeoutSeconds) * time.Second,
-				rampUpSec:     recovery.RampUpSec,
 				retryDelaySec: recovery.RetryDelaySec,
 			}
 			if job.interval <= 0 {
@@ -360,6 +366,7 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 			// Populate metrics retry info if scraping was requested but failed
 			if scrapeCfg != nil {
 				job.metricsPath = scrapeCfg.GetScrapePath()
+				job.scrapeInterval = time.Duration(scrapeCfg.GetScrapeInterval()) * time.Second
 				job.metricsInterval = time.Duration(cfg.GetMetricsConfig(scrapeCfg).RetryIntervalSec) * time.Second
 				if job.metricsInterval <= 0 {
 					job.metricsInterval = 120 * time.Second
@@ -418,7 +425,6 @@ func (b *Balancer) startAliveChecks(cfg *config.Config) {
 			interval:       time.Duration(aliveCfg.IntervalSeconds) * time.Second,
 			unhealthyAfter: aliveCfg.UnhealthyAfter,
 			probes:         aliveCfg.Probes,
-			rampUpSec:      recovery.RampUpSec,
 			retryDelaySec:  recovery.RetryDelaySec,
 		}
 		if job.interval <= 0 {
@@ -440,7 +446,7 @@ func (b *Balancer) runAliveCheck(job *aliveJob) {
 			b.markUnhealthy(job.id, job.failures)
 		} else {
 			job.failures = 0
-			b.markHealthy(job.id, job.failures > 0, job.rampUpSec)
+			b.markHealthy(job.id)
 		}
 	}
 
@@ -463,7 +469,7 @@ func (b *Balancer) runAliveCheck(job *aliveJob) {
 					b.markUnhealthy(job.id, job.failures)
 				} else {
 					job.failures = 0
-					b.markHealthy(job.id, job.failures > 0, job.rampUpSec)
+					b.markHealthy(job.id)
 				}
 			}
 		}
@@ -505,13 +511,13 @@ func (b *Balancer) doScrape(job *scrapeJob) {
 
 	if !result.Parsed {
 		job.failures = 0
-		b.markHealthy(job.id, job.failures > 0, job.rampUpSec)
+		b.markHealthy(job.id)
 		b.updateMetrics(job.id, false, 0, 0, 0)
 		return
 	}
 
 	job.failures = 0
-	b.markHealthy(job.id, job.failures > 0, job.rampUpSec)
+	b.markHealthy(job.id)
 	b.updateMetrics(job.id, true, result.RunningReqs, result.WaitingReqs, result.KVCachePct)
 }
 
@@ -528,7 +534,7 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 		b.markUnhealthy(job.id, job.failures)
 	} else {
 		job.failures = 0
-		b.markHealthy(job.id, false, job.rampUpSec) // initial probe, not a recovery
+		b.markHealthy(job.id)
 	}
 
 	// If metrics retry is enabled, start a secondary ticker for /metrics polling
@@ -559,7 +565,7 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 				b.markUnhealthy(job.id, job.failures)
 			} else {
 				job.failures = 0
-				b.markHealthy(job.id, job.failures > 0, job.rampUpSec)
+				b.markHealthy(job.id)
 			}
 
 		case <-metricsChan:
@@ -577,9 +583,8 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 							id:            job.id,
 							url:           job.url,
 							path:          job.metricsPath,
-							interval:      5 * time.Second,
+							interval:      job.scrapeInterval,
 							timeout:       job.metricsTimeout,
-							rampUpSec:     job.rampUpSec,
 							retryDelaySec: job.retryDelaySec,
 						}
 						b.monitor(scrapeJob.interval, func() { b.runScrapeAndHealth(scrapeJob) })
@@ -591,20 +596,16 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 	}
 }
 
-func (b *Balancer) markHealthy(id string, wasUnhealthy bool, rampUpSeconds int) {
+func (b *Balancer) markHealthy(id string) {
 	for _, grp := range b.groups {
 		st, ok := grp.States[id]
 		if !ok {
 			continue
 		}
-		rampSec := 0
-		if wasUnhealthy && rampUpSeconds > 0 {
-			rampSec = rampUpSeconds // only ramp after recovery
-		}
 		wasHealthy := st.IsHealthy()
-		st.SetHealthy(rampSec)
+		st.SetHealthy(grp.rampUp)
 		if !wasHealthy {
-			log.Printf("[lb] backend %-20s HEALTHY (ramp-up=%ds)", id, rampSec)
+			log.Printf("[lb] backend %-20s HEALTHY (ramp-up=%ds)", id, grp.rampUp)
 		}
 	}
 }
@@ -689,7 +690,7 @@ func (b *Balancer) recordRequestOutcome(backendID string, success bool) {
 		if !ok {
 			continue
 		}
-		st.RecordRequestOutcome(success, 3, 0)
+		st.RecordRequestOutcome(success, 3, grp.rampUp)
 	}
 }
 
@@ -799,13 +800,13 @@ func (b *Balancer) startPassiveRecovery(cfg *config.Config) {
 			cooldownSec = 10
 		}
 		cooldown := time.Duration(cooldownSec) * time.Second
-		b.monitor(cooldown, func() { b.passiveRecoveryLoop(info.id, cooldown, recovery.RampUpSec) })
+		b.monitor(cooldown, func() { b.passiveRecoveryLoop(info.id, cooldown) })
 	}
 }
 
 // passiveRecoveryLoop periodically checks unhealthy backends and recovers them
 // after a cooldown. Relies on real traffic to validate (request outcomes drive health).
-func (b *Balancer) passiveRecoveryLoop(id string, cooldown time.Duration, rampUpSec int) {
+func (b *Balancer) passiveRecoveryLoop(id string, cooldown time.Duration) {
 	ticker := time.NewTicker(cooldown)
 	defer ticker.Stop()
 
@@ -824,7 +825,7 @@ func (b *Balancer) passiveRecoveryLoop(id string, cooldown time.Duration, rampUp
 					continue
 				}
 				log.Printf("[lb] backend %-20s PASSIVE RECOVERY (cooldown=%vs)", id, cooldown.Seconds())
-				st.SetHealthy(rampUpSec)
+				st.SetHealthy(grp.rampUp)
 			}
 		}
 	}

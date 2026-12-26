@@ -417,7 +417,7 @@ Combines scraped metrics (KV cache %, running/queued requests), local in-flight 
 
 ### Graduated recovery
 
-With `sticky_least_loaded`, and only while health checks, metrics scraping and alive checks are all off, a backend that comes back enters a ramp-up phase (`ramp_up_seconds`, default 60s). With any of them on (health checks are by default) there is none: a successful check ends it at once. During ramp-up:
+With `sticky_least_loaded`, a backend that comes back enters a ramp-up phase (`ramp_up_seconds`, default 60s). During ramp-up:
 - Existing affinity pins are honored (sessions resume)
 - New affinity pins are declined (give the backend time to warm its KV cache)
 - After ramp-up expires, the backend is fully restored
@@ -426,7 +426,7 @@ A `retry_delay_seconds` (default 30s) prevents hammering a dead backend with rap
 
 ### Metrics retry
 
-If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). When it becomes available, the proxy transitions to scraping, every 5 seconds whatever `metrics_scrape.interval_seconds` says — no restart required.
+If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). When it becomes available, the proxy transitions to scraping, every `metrics_scrape.interval_seconds` — no restart required.
 
 ## Metrics scraping (when enabled)
 

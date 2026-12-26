@@ -30,28 +30,29 @@ func (s *roundRobinSelector) Select(pool []*BackendState, _ string, _ *RequestCo
 }
 
 // leastLoadedSelector picks the backend with the lowest effective load.
-type leastLoadedSelector struct{}
+type leastLoadedSelector struct{ staleThreshold time.Duration }
 
 func (s leastLoadedSelector) Select(pool []*BackendState, _ string, ctx *RequestContext) (*BackendState, error) {
 	if len(pool) == 0 {
 		return nil, ErrNoHealthyBackend
 	}
-	staleThreshold := 30 * time.Second // default
+	staleThreshold := s.staleThreshold
 	if ctx != nil && ctx.StaleThreshold > 0 {
 		staleThreshold = ctx.StaleThreshold
 	}
 	return pickLeastLoaded(pool, staleThreshold, 0), nil
 }
 
-// NewSelector constructs a Selector from the strategy name.
-func NewSelector(strategy string) Selector {
+// NewSelector constructs a Selector from the strategy name. staleThreshold is
+// the age up to which scraped metrics count.
+func NewSelector(strategy string, staleThreshold time.Duration) Selector {
 	switch strategy {
 	case "single":
 		return singleSelector{}
 	case "round_robin":
 		return &roundRobinSelector{}
 	case "least_loaded":
-		return leastLoadedSelector{}
+		return leastLoadedSelector{staleThreshold}
 	case "sticky_least_loaded":
 		return nil // handled by StickyLeastLoaded below
 	default:

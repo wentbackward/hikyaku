@@ -191,7 +191,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `retry_delay_seconds` | integer | `30` | 0 or more; 0 is unset | yes | Seconds before an unhealthy backend is tried again. |
-| `ramp_up_seconds` | integer | `60` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions while another one can take them. Works only with strategy sticky_least_loaded, and only while health_check, metrics_scrape and alive checks are all off: any successful check ends it. |
+| `ramp_up_seconds` | integer | `60` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions while another one can take them. Used by sticky_least_loaded. |
 
 ## `backends[]`
 
@@ -377,9 +377,9 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | string | `false` | `true`, `false`, `auto` | yes | Written as true or false. auto is the same as true: when the metrics cannot be read, health checks are used and the metrics tried again. Any other value counts as false. |
-| `interval_seconds` | integer | `5` | 0 or more; 0 is unset | yes | Seconds between reads. When the metrics could not be read at startup and can be later, it is 5 whatever is set. |
+| `interval_seconds` | integer | `5` | 0 or more; 0 is unset | yes | Seconds between reads. |
 | `path` | string | `/metrics` |  | yes | Path of the metrics on the backend. |
-| `stale_threshold_seconds` | integer | `30` | 0 or more; 0 is unset | yes | Seconds after which metrics that were read are no longer used. Works only with strategy sticky_least_loaded: for least_loaded it is 30 whatever is set. |
+| `stale_threshold_seconds` | integer | `30` | 0 or more; 0 is unset | yes | Seconds after which metrics that were read are no longer used. |
 
 ## `groups.*.monitoring`
 
@@ -429,7 +429,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `retry_delay_seconds` | integer | from `load_balancing.recovery.retry_delay_seconds` | 0 or more; 0 is unset | yes | Seconds before an unhealthy backend is tried again. |
-| `ramp_up_seconds` | integer | from `load_balancing.recovery.ramp_up_seconds` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions while another one can take them. Works only with strategy sticky_least_loaded, and only while health_check, metrics_scrape and alive checks are all off: any successful check ends it. |
+| `ramp_up_seconds` | integer | from `load_balancing.recovery.ramp_up_seconds` | 0 or more; 0 is unset | yes | Seconds after its recovery in which a backend gets no new sessions while another one can take them. Used by sticky_least_loaded. |
 
 ## Settings that need a restart
 

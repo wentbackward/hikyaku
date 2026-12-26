@@ -186,7 +186,7 @@ Instead of pinning a route to a single backend, use `backend_group:` to spread t
 
 **Innocent until proven guilty.** Backends with active requests are immune to probe-based demotion. Long generations won't trigger false positives.
 
-**Graduated recovery.** With health, metrics and alive checks all off, backends recover gently: a ramp-up phase honors existing pins but declines new ones, giving time to warm the KV cache.
+**Graduated recovery.** Backends recover gently: a ramp-up phase honors existing pins but declines new ones, giving time to warm the KV cache.
 
 See [Configuration → Load Balancing](docs/configuration.md#load-balancing) for the full reference and [LOAD-BALANCING.md](LOAD-BALANCING.md) for the design specification.
 

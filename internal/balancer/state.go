@@ -83,19 +83,24 @@ func (b *BackendState) FinishRampUp() {
 	b.RampingUp = false
 }
 
-// SetHealthy marks the backend as healthy and enters ramp-up phase.
+// SetHealthy marks the backend as healthy. An unhealthy one enters the ramp-up
+// phase; for a healthy one a ramp-up goes on as it is.
 func (b *BackendState) SetHealthy(rampUpSeconds int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.Healthy = true
 	b.ConsecutiveFailures = 0
 	b.LastHealthCheck = time.Now()
-	if rampUpSeconds > 0 {
-		b.RampingUp = true
-		b.RampUpEnd = time.Now().Add(time.Duration(rampUpSeconds) * time.Second)
-	} else {
-		b.RampingUp = false
+	b.recover(rampUpSeconds)
+}
+
+// recover makes an unhealthy backend healthy and starts its ramp-up. mu is held.
+func (b *BackendState) recover(rampUpSeconds int) {
+	if b.Healthy {
+		return
 	}
+	b.Healthy = true
+	b.RampingUp = rampUpSeconds > 0
+	b.RampUpEnd = time.Now().Add(time.Duration(rampUpSeconds) * time.Second)
 }
 
 // RecordFailure increments the failure counter and marks unhealthy
@@ -145,17 +150,7 @@ func (b *BackendState) RecordRequestOutcome(success bool, unhealthyAfter, rampUp
 	if success {
 		b.ConsecutiveFailures = 0
 		b.LastSuccessAt = time.Now()
-		if !b.Healthy {
-			b.Healthy = true
-			if rampUpSeconds > 0 {
-				b.RampingUp = true
-				b.RampUpEnd = time.Now().Add(time.Duration(rampUpSeconds) * time.Second)
-			} else {
-				b.RampingUp = false
-			}
-		} else if b.RampingUp && time.Now().After(b.RampUpEnd) {
-			b.RampingUp = false
-		}
+		b.recover(rampUpSeconds)
 		return
 	}
 

@@ -91,8 +91,9 @@ func (s *StickyLeastLoaded) Select(pool []*BackendState, key string, ctx *Reques
 		chosen = pickLeastLoaded(pool, staleThreshold, keyHash)
 	}
 
-	// Pin the new choice (but not to ramping-up or failing backends if alternatives exist)
-	if key != "" && chosen != nil && !chosen.IsRampingUp() && !chosen.IsFailing() {
+	// Pin the new choice, but not to a failing backend. One that ramps up was
+	// chosen only because there is no other.
+	if key != "" && chosen != nil && !chosen.IsFailing() {
 		s.store.Set(key, AffinityEntry{BackendID: chosen.ID})
 	}
 

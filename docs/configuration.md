@@ -542,7 +542,7 @@ groups:
       enabled: auto                # auto | true | false
       interval_seconds: 5
       path: /metrics
-      stale_threshold_seconds: 30  # sticky_least_loaded only; least_loaded always uses 30
+      stale_threshold_seconds: 30
     monitoring:                    # per-group override of global load_balancing
       recovery:
         retry_delay_seconds: 60
@@ -552,8 +552,8 @@ groups:
 
 - **`sticky_least_loaded`** (default) — pins a session to a backend by affinity key, falling back to least-loaded when the pinned target is overloaded or unavailable. Maximizes KV-cache hit rate for multi-turn conversations.
 - **`least_loaded`** — always picks the backend with the lowest composite load score: its effective in-flight load, KV-cache pressure and flow-quality penalties, divided by its weight (see *Quality & capacity* under [Health signals](#health-signals)). No stickiness.
-- **`round_robin`** — cycles through backends in order. Simple, uniform distribution.
-- **`single`** — always uses the first backend in the group. Equivalent to a single-backend route.
+- **`round_robin`** — cycles through backends in the order of the configuration. Simple, uniform distribution.
+- **`single`** — always uses the first backend in the group that is healthy. Equivalent to a single-backend route.
 
 ### Affinity keys
 
@@ -639,7 +639,7 @@ During the cooldown window, the failing backend is excluded from new affinity pi
 
 #### Graduated recovery
 
-With `sticky_least_loaded`, and only while health checks, metrics scraping and alive checks are all off, a backend that recovers enters a ramp-up phase (`ramp_up_seconds`, default 60s). With any of them on (health checks are by default) there is none: a successful check ends it at once. During ramp-up:
+With `sticky_least_loaded`, a backend that recovers (a check or a request succeeds on it) enters a ramp-up phase (`ramp_up_seconds`, default 60s). During ramp-up:
 - Existing affinity pins to this backend are honored
 - New affinity pins are declined while another backend can take them — the backend only receives traffic from existing sessions
 - This gives the backend time to warm its KV cache without absorbing new sessions prematurely
@@ -678,7 +678,7 @@ load_balancing:                        # global defaults (alive is per-group)
     scrape_timeout_seconds: 3
   recovery:
     retry_delay_seconds: 30            # cooldown before retrying unhealthy backends
-    ramp_up_seconds: 60                # ramp-up after recovery, only with all checks off
+    ramp_up_seconds: 60                # ramp-up phase after recovery
 
 groups:
   my-group:
@@ -707,7 +707,7 @@ Defenders are configured at the top level (not under `server:`) — see
 
 #### Metrics retry
 
-If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). This needs health checks on: with `health_check.enabled: false`, a failed first scrape is not retried. When it becomes available, the proxy transitions to scraping, every 5 seconds whatever `metrics_scrape.interval_seconds` says — no restart required.
+If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). This needs health checks on: with `health_check.enabled: false`, a failed first scrape is not retried. When it becomes available, the proxy transitions to scraping, every `metrics_scrape.interval_seconds` — no restart required.
 
 ### Request defenders
 
