@@ -278,7 +278,7 @@ backends:
 - **A request without a login is refused.** It must carry exactly one non-empty `Authorization: Bearer` value, and must not name `Authorization` in its `Connection` header. Otherwise the proxy answers `401` with an Anthropic `authentication_error`, and the backend is not called.
 - **The proxy does not authenticate these callers.** `server.api_key` uses the same header, so the two cannot be combined. Restrict who can reach the proxy: a loopback bind, a private network, or a program that embeds the proxy and authenticates callers in another way.
 - **The proxy's own requests carry no login.** The startup probe, health probes and alive checks go out without a credential. A provider that answers them with `401` would be marked unhealthy, so in a group set `health_check.enabled: false`.
-- **Prefer a route with `backend:` to a group.** In a group, an answer such as `401` or `429` counts as a failure of the backend, although it concerns one person's login. Three in a row take the backend out of selection for everybody while another member is healthy.
+- **In a group, an answer to one person's login does not count against the backend.** A `401` or a `429`, for example, neither takes the backend from the others nor moves the session ([the caller's own errors](#health-signals)).
 
 A configuration is refused, at load and on reload, when a backend with this setting:
 
@@ -624,7 +624,17 @@ The proxy uses multiple independent signals to determine backend health. Operato
 #### Health signals
 
 **Ground-truth: real request outcomes.** Every proxied request feeds the health state directly:
-- **Success (200)** → resets the failure counter, recovers an unhealthy backend immediately. Any other status counts as a failure for the counter; only 5xx (and a group's `failover_on_status_codes`) also moves the affinity pin
+- **Success (200)** → resets the failure counter, recovers an unhealthy backend immediately. Any other status counts as a failure for the counter, except the caller's own errors (next point); only 5xx (and a group's `failover_on_status_codes`) also moves the affinity pin
+- **The caller's own errors** → count neither for nor against the backend, streamed or not, so one caller cannot take it away from the others:
+
+  | Status | Backend with its own `api_key`, or none | Caller's own login ([`forward_caller_authorization`](#forwarding-the-callers-own-login)) |
+  |---|---|---|
+  | `400`, `413`, `422` | caller's error | caller's error |
+  | `401`, `403` | failure: the key is wrong for everybody | caller's error |
+  | `404` | failure: the model is missing for everybody | caller's error |
+  | `429` | failure: the shared limit is used up, or the backend is overloaded | caller's error: a personal limit |
+
+  A caller's error on the caller's own login does not move the affinity pin either, also when `failover_on_status_codes` lists the status: moving a pin keeps all callers off the backend for 10 seconds
 - **Failure (5xx)** → increments the consecutive failure counter; after 3 strikes the backend is marked unhealthy and evicted from the pool
 - **Connection errors** (refused, reset, EOF) → same treatment as 5xx, plus immediate pin invalidation
 - **A response over a [response size cap](security.md#response-size-caps)** (a 502, or a stream cut off at the cap) → counts as a failure and moves the affinity pin. One oversized response is one strike; any success resets the count.

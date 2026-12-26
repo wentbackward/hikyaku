@@ -38,7 +38,7 @@ func (fs *FlowStats) Dispatch() {
 	fs.open++
 }
 
-// Withdraw takes back a Dispatch whose request was never sent.
+// Withdraw takes back a Dispatch whose request says nothing about the backend.
 func (fs *FlowStats) Withdraw() {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

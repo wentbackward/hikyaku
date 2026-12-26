@@ -13,6 +13,12 @@ still loads.
 - **A very long `timeout_seconds` means what it says.** A number of seconds too
   large for the proxy (about 292 years) became a negative time, which ended
   answers at once.
+- **A caller's own error no longer counts against a backend in a group.** Every
+  status but 200 did, and three in a row took the backend from all callers. Now a
+  `400`, `413` or `422` counts neither way, and with `forward_caller_authorization`
+  neither do `401`, `403`, `404` and `429`; those then move no session either, also
+  when `failover_on_status_codes` lists them. With the backend's own `api_key` they
+  count as before ([table](configuration.md#health-signals)).
 
 ## After v0.5.13
 

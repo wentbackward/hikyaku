@@ -343,7 +343,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `health_check` | block |  |  | yes | Regular requests that check whether a backend answers. |
 | `metrics_scrape` | block |  |  | yes | Reads the backends' own metrics (vLLM, SGLang) to judge their load. |
 | `monitoring` | block |  |  | yes | Overrides of load_balancing for this group, and alive checks. |
-| `failover_on_status_codes` | list of integer |  | 100 to 599 | yes | Status codes, besides 5xx, after which sessions move to another backend. |
+| `failover_on_status_codes` | list of integer |  | 100 to 599 | yes | Status codes, besides 5xx, after which sessions move to another backend. A caller's own error on their own login (forward_caller_authorization) moves none. |
 
 ## `groups.*.affinity`
 

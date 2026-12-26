@@ -263,7 +263,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"health_check":             {text: "Regular requests that check whether a backend answers."},
 		"metrics_scrape":           {text: "Reads the backends' own metrics (vLLM, SGLang) to judge their load."},
 		"monitoring":               {text: "Overrides of load_balancing for this group, and alive checks."},
-		"failover_on_status_codes": {text: "Status codes, besides 5xx, after which sessions move to another backend.", min: limit(100), max: limit(599)},
+		"failover_on_status_codes": {text: "Status codes, besides 5xx, after which sessions move to another backend. A caller's own error on their own login (forward_caller_authorization) moves none.", min: limit(100), max: limit(599)},
 	},
 	reflect.TypeOf(AffinityConfig{}): {
 		"key": {text: "What identifies a session: the first user message, the value of a header, or nothing.",

@@ -280,8 +280,9 @@ func (b *Balancer) Decr(backendID string) {
 	}
 }
 
-// Withdraw takes back an Incr and a Dispatch whose request was never sent to
-// the backend: it says nothing about the backend.
+// Withdraw takes back an Incr and a Dispatch whose request says nothing about
+// the backend: it was never sent, or the backend refused it for something the
+// caller did.
 func (b *Balancer) Withdraw(backendID string) {
 	for _, grp := range b.groups {
 		if st, ok := grp.States[backendID]; ok {

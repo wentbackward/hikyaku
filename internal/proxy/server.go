@@ -410,7 +410,33 @@ const (
 	// is held to (the client went away, or a timeout): no health effect, the
 	// pin stays, and FlowStats records a timeout.
 	outcomeNeutral
+	// outcomeCaller: the backend refused the request for something the caller
+	// did. It says nothing about the backend: no health effect either way,
+	// and nothing in FlowStats.
+	outcomeCaller
 )
+
+// classifyAnswer maps the status of a complete answer that is not a streamed
+// 200 to its balancer outcome.
+//
+// A request the backend finds malformed or too large is the caller's doing.
+// So are a refused login, a model the login may not use and a used-up limit
+// when the login is the caller's own. With the backend's api_key those are the
+// same for every caller: the key is wrong, the model is not there, or the
+// backend is overloaded. They count, like every other status but 200.
+func classifyAnswer(status int, callersLogin bool) backendOutcome {
+	switch status {
+	case http.StatusOK:
+		return outcomeSuccess
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return outcomeCaller
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
+		if callersLogin {
+			return outcomeCaller
+		}
+	}
+	return outcomeFailure
+}
 
 // classifyErrorResponse maps an error that ends a request on the 502 path
 // (the reverse proxy's ErrorHandler: no response sent, or a non-streamed
@@ -1498,6 +1524,10 @@ func (h *heldRequest) settle(balance func()) (first bool) {
 func (h *heldRequest) complete(status string, outcome backendOutcome) (elapsed float64) {
 	elapsed = time.Since(h.t0).Seconds()
 	if h.settle(func() {
+		if outcome == outcomeCaller {
+			h.bal.Withdraw(h.backendID)
+			return
+		}
 		h.bal.CompleteAndDecr(h.backendID, outcome == outcomeSuccess, outcome == outcomeNeutral, 0)
 	}) {
 		h.s.metrics.RequestDuration.Record(h.ctx, elapsed, telemetry.Attrs(h.backendID, h.model, status))
@@ -2200,12 +2230,13 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 				return errProxyFault
 			}
 
-			outcome := outcomeSuccess
-			if resp.StatusCode != http.StatusOK {
-				outcome = outcomeFailure
-			}
+			callersLogin := held.login != ""
+			outcome := classifyAnswer(resp.StatusCode, callersLogin)
 			elapsed := held.complete(statusStr, outcome)
-			if bal != nil {
+			// Moving a pin also keeps other callers off the backend for a while,
+			// so an answer to one caller's own login does not, whatever the
+			// group's failover_on_status_codes say.
+			if bal != nil && (outcome != outcomeCaller || !callersLogin) {
 				// Invalidate pin based on group failover config (5xx always + configured codes)
 				if lbGroup != "" {
 					if grp, ok := st.cfg.Groups[lbGroup]; ok && grp.ShouldFailoverOnCode(resp.StatusCode) {

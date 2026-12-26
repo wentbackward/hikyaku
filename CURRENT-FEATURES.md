@@ -24,7 +24,7 @@
 
 ## Health & Recovery
 - **Per-group alive probes** — configured under `groups.<name>.monitoring.alive`, disabled by default. OR-based probes (lightweight_chat or HTTP GET).
-- **Ground-truth health** — real request outcomes drive health state (3 strikes → unhealthy)
+- **Ground-truth health** — real request outcomes drive health state (3 strikes → unhealthy); a caller's own error (a malformed request, or a refused or limited login of their own) is no strike
 - **Oscillation prevention** — probe failures ignored if a real request succeeded within 60s (`LastSuccessAt`)
 - **Innocent until proven guilty** — backends with in-flight requests immune to probe demotion
 - **Graduated recovery** — ramp-up phase on recovery, affinity-aware (no new pins during warm-up)
