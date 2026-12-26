@@ -111,13 +111,18 @@ func (p *PortRange) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type Backend struct {
-	ID               string               `yaml:"id"`
-	Type             string               `yaml:"type"` // openai | anthropic | ollama
-	BaseURL          string               `yaml:"base_url"`
-	URLJoin          string               `yaml:"url_join"` // openai (default) | rfc3986 — how the lane path is joined onto base_url
-	APIKey           string               `yaml:"api_key"`
-	AuthType         string               `yaml:"auth_type"` // bearer | x-api-key | "" (auto: bearer for openai, x-api-key for anthropic)
-	Group            string               `yaml:"group"`     // optional; LB group name
+	ID       string `yaml:"id"`
+	Type     string `yaml:"type"` // openai | anthropic | ollama
+	BaseURL  string `yaml:"base_url"`
+	URLJoin  string `yaml:"url_join"` // openai (default) | rfc3986 — how the lane path is joined onto base_url
+	APIKey   string `yaml:"api_key"`
+	AuthType string `yaml:"auth_type"` // bearer | x-api-key | "" (auto: bearer for openai, x-api-key for anthropic)
+	// ForwardCallerAuthorization sends the caller's own Authorization header to
+	// this backend (anthropic only), for a client that signs in to the provider
+	// itself. See validateCallerAuthorization for what it cannot be combined with.
+	ForwardCallerAuthorization bool `yaml:"forward_caller_authorization"`
+
+	Group            string               `yaml:"group"` // optional; LB group name
 	TimeoutSeconds   int                  `yaml:"timeout_seconds"`
 	MaxConcurrency   int                  `yaml:"max_concurrency"`    // 0 = unlimited; limits in-flight requests to this backend
 	SkipProbe        bool                 `yaml:"skip_probe"`         // skip /v1/models health check at startup/SIGHUP
