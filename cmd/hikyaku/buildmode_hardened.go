@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 
+	"github.com/wentbackward/hikyaku/internal/contain"
 	"github.com/wentbackward/hikyaku/internal/proxy"
 )
 
@@ -29,4 +30,4 @@ ____  _____   __  ___ _   _ ___ _    ___
 }
 
 // installCaptureSignal is a no-op in hardened builds.
-func installCaptureSignal(_ *proxy.Server) {}
+func installCaptureSignal(_ *proxy.Server, _ contain.Count) {}

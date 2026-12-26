@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/contain"
 )
 
 // Balancer coordinates backend state, health checking, and selection
@@ -18,7 +19,9 @@ type Balancer struct {
 	transport http.RoundTripper // outbound transport for every probe; nil = the probe clients' own defaults
 	hc        *hcClient
 	ac        *aliveChecker
+	recovered contain.Count // counts panics recovered in the monitors; nil = not counted
 	done      chan struct{}
+	stop      sync.Once
 	wg        sync.WaitGroup
 }
 
@@ -35,6 +38,12 @@ type Option func(*Balancer)
 // build's TLS floor, no HTTP_PROXY) that every probe shares.
 func WithTransport(rt http.RoundTripper) Option {
 	return func(b *Balancer) { b.transport = rt }
+}
+
+// WithPanicCount makes the balancer report to count each panic it recovers
+// from in a monitor.
+func WithPanicCount(count func(where string)) Option {
+	return func(b *Balancer) { b.recovered = count }
 }
 
 // Group holds the state for one load-balanced backend group.
@@ -153,8 +162,37 @@ func New(cfg *config.Config, opts ...Option) *Balancer {
 		}
 	}
 
+	// If starting the monitors panics (the first scrape runs right here, on an
+	// embedder's transport), the ones already running must not outlive b.
+	started := false
+	defer func() {
+		if !started {
+			b.Stop()
+		}
+	}()
 	b.startMonitoring(cfg)
+	started = true
 	return b
+}
+
+// minMonitorRestart is the shortest wait before a monitor that panicked
+// starts again.
+const minMonitorRestart = 5 * time.Second
+
+// monitor runs one background loop until it returns. A panic ends neither the
+// process nor the monitoring: the backend keeps its last known state, and the
+// loop starts again after interval (at least minMonitorRestart), so a loop
+// that panics every time keeps its pace.
+func (b *Balancer) monitor(interval time.Duration, loop func()) {
+	b.wg.Go(func() {
+		for !contain.Do("balancer_monitor", b.recovered, loop) {
+			select {
+			case <-b.done:
+				return
+			case <-time.After(max(interval, minMonitorRestart)):
+			}
+		}
+	})
 }
 
 // Select picks a backend from the named group for the given request context.
@@ -220,9 +258,24 @@ func (b *Balancer) Decr(backendID string) {
 	}
 }
 
-// Stop shuts down background goroutines. Call on Server shutdown.
+// Withdraw takes back an Incr and a Dispatch whose request was never sent to
+// the backend: it says nothing about the backend.
+func (b *Balancer) Withdraw(backendID string) {
+	for _, grp := range b.groups {
+		if st, ok := grp.States[backendID]; ok {
+			if st.Flow != nil {
+				st.Flow.Withdraw()
+			}
+			break
+		}
+	}
+	b.Decr(backendID)
+}
+
+// Stop shuts down background goroutines. Call on Server shutdown. A second
+// call only waits.
 func (b *Balancer) Stop() {
-	close(b.done)
+	b.stop.Do(func() { close(b.done) })
 	b.wg.Wait()
 }
 
@@ -276,11 +329,10 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 					rampUpSec:      recovery.RampUpSec,
 					retryDelaySec:  recovery.RetryDelaySec,
 				}
-				if job.interval == 0 {
+				if job.interval <= 0 {
 					job.interval = 5 * time.Second
 				}
-				b.wg.Add(1)
-				go b.runScrapeAndHealth(job)
+				b.monitor(job.interval, func() { b.runScrapeAndHealth(job) })
 				continue
 			}
 		}
@@ -298,10 +350,10 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 				rampUpSec:     recovery.RampUpSec,
 				retryDelaySec: recovery.RetryDelaySec,
 			}
-			if job.interval == 0 {
+			if job.interval <= 0 {
 				job.interval = 10 * time.Second
 			}
-			if job.timeout == 0 {
+			if job.timeout <= 0 {
 				job.timeout = 2 * time.Second
 			}
 
@@ -309,18 +361,17 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 			if scrapeCfg != nil {
 				job.metricsPath = scrapeCfg.GetScrapePath()
 				job.metricsInterval = time.Duration(cfg.GetMetricsConfig(scrapeCfg).RetryIntervalSec) * time.Second
-				if job.metricsInterval == 0 {
+				if job.metricsInterval <= 0 {
 					job.metricsInterval = 120 * time.Second
 				}
 				job.metricsTimeout = time.Duration(cfg.GetMetricsConfig(scrapeCfg).ScrapeTimeoutSeconds) * time.Second
-				if job.metricsTimeout == 0 {
+				if job.metricsTimeout <= 0 {
 					job.metricsTimeout = 3 * time.Second
 				}
 				job.metricsScrapeEnabled = true
 			}
 
-			b.wg.Add(1)
-			go b.runHealthCheck(job)
+			b.monitor(job.interval, func() { b.runHealthCheck(job) })
 		}
 	}
 
@@ -370,21 +421,18 @@ func (b *Balancer) startAliveChecks(cfg *config.Config) {
 			rampUpSec:      recovery.RampUpSec,
 			retryDelaySec:  recovery.RetryDelaySec,
 		}
-		if job.interval == 0 {
+		if job.interval <= 0 {
 			job.interval = 60 * time.Second
 		}
 		if job.unhealthyAfter == 0 {
 			job.unhealthyAfter = 3
 		}
-		b.wg.Add(1)
-		go b.runAliveCheck(job)
+		b.monitor(job.interval, func() { b.runAliveCheck(job) })
 	}
 }
 
 // runAliveCheck performs periodic OR-based alive checks.
 func (b *Balancer) runAliveCheck(job *aliveJob) {
-	defer b.wg.Done()
-
 	// Check immediately on startup
 	if len(job.probes) > 0 {
 		if alive := b.ac.checkAlive(job.url, job.probes); !alive {
@@ -424,8 +472,6 @@ func (b *Balancer) runAliveCheck(job *aliveJob) {
 
 // runScrapeAndHealth scrapes /metrics and derives health from scrape success/failure.
 func (b *Balancer) runScrapeAndHealth(job *scrapeJob) {
-	defer b.wg.Done()
-
 	// Scrape immediately on startup
 	b.doScrape(job)
 
@@ -473,8 +519,6 @@ func (b *Balancer) doScrape(job *scrapeJob) {
 // If metrics retry is enabled, periodically tries /metrics and transitions
 // to ScrapeMode on success.
 func (b *Balancer) runHealthCheck(job *healthJob) {
-	defer b.wg.Done()
-
 	probeURL := resolveProbeURL(job.url, job.path)
 
 	// Probe immediately so backends are marked before any requests arrive.
@@ -538,8 +582,7 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 							rampUpSec:     job.rampUpSec,
 							retryDelaySec: job.retryDelaySec,
 						}
-						b.wg.Add(1)
-						go b.runScrapeAndHealth(scrapeJob)
+						b.monitor(scrapeJob.interval, func() { b.runScrapeAndHealth(scrapeJob) })
 						return // Exit the health-only goroutine
 					}
 				}
@@ -580,10 +623,7 @@ func (b *Balancer) markUnhealthy(id string, failures int) {
 		}
 		// Ground truth: if a real request succeeded recently (within 60s),
 		// the backend is alive. Probe failures are noise. Skip demotion.
-		st.mu.RLock()
-		recentSuccess := time.Since(st.LastSuccessAt) < 60*time.Second
-		st.mu.RUnlock()
-		if recentSuccess {
+		if st.succeededWithin(60 * time.Second) {
 			return
 		}
 		wasHealthy := st.IsHealthy()
@@ -758,15 +798,14 @@ func (b *Balancer) startPassiveRecovery(cfg *config.Config) {
 		if cooldownSec <= 0 {
 			cooldownSec = 10
 		}
-		b.wg.Add(1)
-		go b.passiveRecoveryLoop(info.id, time.Duration(cooldownSec)*time.Second, recovery.RampUpSec)
+		cooldown := time.Duration(cooldownSec) * time.Second
+		b.monitor(cooldown, func() { b.passiveRecoveryLoop(info.id, cooldown, recovery.RampUpSec) })
 	}
 }
 
 // passiveRecoveryLoop periodically checks unhealthy backends and recovers them
 // after a cooldown. Relies on real traffic to validate (request outcomes drive health).
 func (b *Balancer) passiveRecoveryLoop(id string, cooldown time.Duration, rampUpSec int) {
-	defer b.wg.Done()
 	ticker := time.NewTicker(cooldown)
 	defer ticker.Stop()
 

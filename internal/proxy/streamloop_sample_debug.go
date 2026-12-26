@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/contain"
 	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
@@ -98,18 +99,23 @@ func (s *loopSampler) save(g *streamLoopGuard, t *loopTrip, window []byte, windo
 	}
 	name := fmt.Sprintf("%s%s-%s-%s-c%d.json", loopSamplePrefix, now.Format("20060102T150405.000000000Z"), g.rid, rec.Channel, t.choice)
 	path := filepath.Join(s.folder, name)
-	s.pending.Add(1)
-	go func() {
-		defer s.pending.Done()
-		data, err := json.MarshalIndent(rec, "", "  ")
-		if err == nil {
-			err = writeNewFile(path, data)
-		}
-		if err != nil {
+	s.pending.Go(func() {
+		written := false
+		contain.Do("loop_sample", g.metrics.PanicRecovered, func() {
+			data, err := json.MarshalIndent(rec, "", "  ")
+			if err == nil {
+				err = writeNewFile(path, data)
+			}
+			if err != nil {
+				log.Printf("[stream_loop] sample write failed for %s: %s", rec.RequestID, logger.SafeErr(err))
+				return
+			}
+			written = true
+		})
+		if !written {
 			s.written.Add(-1)
-			log.Printf("[stream_loop] sample write failed for %s: %s", rec.RequestID, logger.SafeErr(err))
 		}
-	}()
+	})
 }
 
 // writeNewFile creates path (never overwriting) with owner-only permissions.

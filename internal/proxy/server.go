@@ -27,6 +27,7 @@ import (
 	"github.com/wentbackward/hikyaku/internal/balancer"
 	"github.com/wentbackward/hikyaku/internal/capture"
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/contain"
 	"github.com/wentbackward/hikyaku/internal/journal"
 	"github.com/wentbackward/hikyaku/internal/logger"
 	"github.com/wentbackward/hikyaku/internal/router"
@@ -390,14 +391,16 @@ const (
 //
 // The order matches streamEndReason: a cap hit is the backend's failure
 // even if the client has also gone away; then a client that went away is
-// not the backend's doing, and neither is a timeout; any other error is a
-// connection error, the backend's failure.
+// not the backend's doing, and neither is the proxy's own fault or a timeout;
+// any other error is a connection error, the backend's failure.
 func classifyErrorResponse(err error, clientGone bool) backendOutcome {
 	var tooLarge *responseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
 		return outcomeFailure
 	case clientGone:
+		return outcomeNeutral
+	case errors.Is(err, errProxyFault):
 		return outcomeNeutral
 	case isTimeoutErr(err):
 		return outcomeNeutral
@@ -504,6 +507,12 @@ func (c usageCounts) recordTokenMetrics(ctx context.Context, m *telemetry.Metric
 // response path (in the reverse-proxy ModifyResponse / stream-close callback), so
 // it must not block; offload any real work to a queue. This is the per-request
 // accounting seam for the pro control plane; core itself never sets one.
+//
+// An observer that panics never causes a response to be served unmetered: a
+// non-streamed response is replaced with a 502, since nothing has been sent
+// yet. A stream has already been passed on when its event fires; the loss is
+// logged and counted (hikyaku_panics_recovered_total, where="usage_observer").
+// An observer may end the request itself with panic(http.ErrAbortHandler).
 type UsageObserver func(UsageEvent)
 
 // WithUsageObserver registers o to receive a UsageEvent per completed request.
@@ -512,11 +521,14 @@ func WithUsageObserver(o UsageObserver) Option {
 	return func(s *Server) { s.usageObserver = o }
 }
 
-// emitUsage delivers ev to the registered observer, if any.
-func (s *Server) emitUsage(ev UsageEvent) {
-	if s.usageObserver != nil {
-		s.usageObserver(ev)
+// emitUsage delivers ev to the registered observer, if any, and reports
+// whether the observer took it: a response that can still be withheld must be
+// when it did not.
+func (s *Server) emitUsage(ev UsageEvent) bool {
+	if s.usageObserver == nil {
+		return true
 	}
+	return contain.DoInRequest(whereUsageObserver, s.metrics.PanicRecovered, func() { s.usageObserver(ev) })
 }
 
 func New(version, buildMode string, cfg *config.Config, metrics *telemetry.Metrics, j *journal.Journal, opts ...Option) *Server {
@@ -558,7 +570,7 @@ func New(version, buildMode string, cfg *config.Config, metrics *telemetry.Metri
 // TransportFactory's — so a backend that only that transport can reach (mTLS,
 // private CA, pins) is healthy to the balancer exactly when it is to the proxy.
 func (s *Server) newBalancer(cfg *config.Config) *balancer.Balancer {
-	return balancer.New(cfg, balancer.WithTransport(s.transport))
+	return balancer.New(cfg, balancer.WithTransport(s.transport), balancer.WithPanicCount(s.metrics.PanicRecovered))
 }
 
 // newGeneration builds generation id of the reloadable state for cfg, all
@@ -660,7 +672,9 @@ func (s *Server) Balancer() *balancer.Balancer {
 //     the same way (config.NonReloadableChanges(s.Config(), cfg));
 //   - cfg fails the listen policy with the embedder's options (an embedder
 //     serving a runtime certificate passes config.WithExternalGatewayTLS, as
-//     it does at startup).
+//     it does at startup);
+//   - building its generation panics (a fault of the proxy or of an embedder's
+//     transport, logged with its place).
 //
 // A refused cfg changes nothing: the live generation (config, router,
 // balancer, semaphores, capture) stays exactly as it was. Otherwise cfg is
@@ -688,8 +702,7 @@ func (s *Server) ApplyConfig(cfg *config.Config, opts ...config.ListenPolicyOpti
 	if err := cfg.ValidateListenPolicy(opts...); err != nil {
 		return err
 	}
-	s.reload(cfg)
-	return nil
+	return s.reload(cfg)
 }
 
 // checkStartupFields refuses cfg when it changes a startup-only field of the
@@ -717,26 +730,45 @@ func (s *Server) Reload(cfg *config.Config) {
 		logger.BodyErr("[reload] config rejected, detail", err)
 		return
 	}
-	s.reload(cfg)
+	if err := s.reload(cfg); err != nil {
+		log.Printf("[reload] %s (keeping old config)", logger.SafeErr(err))
+	}
 }
 
-// reload is Reload for a caller holding reloadMu.
-func (s *Server) reload(cfg *config.Config) {
+// errReloadFault refuses a config whose generation could not be built.
+var errReloadFault = &proxyFaultError{"internal error while building the new configuration; the live one stays in use"}
+
+// reload is ApplyConfig for a checked cfg and a caller holding reloadMu.
+func (s *Server) reload(cfg *config.Config) error {
 	// Build the complete next generation, then publish it with one swap. The
 	// new balancer probes through the same outbound transport as before (a
 	// factory's transport is reconfigured in place by the embedder, never
 	// replaced). Requests already running keep their generation and finish on
 	// the balancer they started on; stopping the old balancer only ends its
 	// probes, its in-memory counters stay usable for them.
-	next := newGeneration(cfg, s.state.Load().id+1)
-	if len(cfg.Groups) > 0 {
-		next.bal = s.newBalancer(cfg)
+	var next *runtimeState
+	if !contain.Do(whereReload, s.metrics.PanicRecovered, func() {
+		next = newGeneration(cfg, s.state.Load().id+1)
+		if len(cfg.Groups) > 0 {
+			next.bal = s.newBalancer(cfg)
+		}
+	}) {
+		return errReloadFault
 	}
-	if old := s.state.Swap(next); old.bal != nil {
-		old.bal.Stop()
-	}
-	logConfigNotices(cfg)
+	old := s.state.Swap(next)
+	// cfg is live from here on: nothing below may report that it is not.
+	contain.Do(whereReload, s.metrics.PanicRecovered, func() {
+		if old.bal != nil {
+			old.bal.Stop()
+		}
+		logConfigNotices(cfg)
+		logReload(cfg)
+	})
+	return nil
+}
 
+// logReload logs the backends and routes of a config just applied.
+func logReload(cfg *config.Config) {
 	log.Printf("[reload] %d backends, %d routes", len(cfg.Backends), len(cfg.Routes))
 	for i := range cfg.Backends {
 		b := &cfg.Backends[i]
@@ -812,7 +844,7 @@ func (s *Server) Config() *config.Config {
 // /health is unauthenticated; all other routes require a valid bearer token
 // when server.api_key is set in config.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
-	auth := s.bearerAuth
+	auth := func(h http.HandlerFunc) http.HandlerFunc { return s.contained(s.bearerAuth(h)) }
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -830,6 +862,18 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/embed", auth(s.handleOllamaEmbed))
 	mux.HandleFunc("/api/embeddings", auth(s.handleOllamaEmbed))
 	mux.HandleFunc("/api/tags", auth(s.handleOllamaTags))
+}
+
+// contained ends only the request whose handler panics: its connection is
+// closed (net/http's meaning of http.ErrAbortHandler), since part of a
+// response may have been sent. net/http would recover the panic as well, but
+// log its value, which can quote the request.
+func (s *Server) contained(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !contain.DoInRequest(whereRequest, s.metrics.PanicRecovered, func() { next(w, r) }) {
+			panic(http.ErrAbortHandler)
+		}
+	}
 }
 
 // bearerAuth wraps a handler with bearer token authentication.
@@ -999,6 +1043,10 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		isStreaming = true
 	}
 
+	// Whatever way this request ends, what it holds is given back.
+	held := &heldRequest{s: s, bal: bal}
+	defer held.abandon()
+
 	var backend *config.Backend
 	var lbGroup, lbAffKey string // affinity group/key for pin invalidation on failure
 	var realModel string
@@ -1101,8 +1149,6 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 				return
 			}
 			backend = bk
-			bal.Incr(selected.ID)
-			bal.Dispatch(selected.ID)
 		} else {
 			backend = res.Backend
 		}
@@ -1120,6 +1166,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		}
 	}
 
+	held.pick(backend.ID, realModel)
 	body["model"] = realModel
 
 	// ── Drop empty messages ────────────────────────────────────────────────
@@ -1225,8 +1272,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		jsonError(w, "failed to encode request", http.StatusInternalServerError)
 		return
 	}
-	bytesHeld := int64(len(newBody))
-	s.bufferedBytes.Add(bytesHeld)
+	held.buffer(int64(len(newBody)))
 
 	// ── Minimize plaintext dwell ───────────────────────────────────────────
 	// Wipe the outbound body once the reverse proxy is done with it. The
@@ -1254,7 +1300,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	backendID := backend.ID
 
 	w.Header().Set("X-Request-ID", rid)
-	s.metrics.ActiveRequests.Add(metricsCtx, 1, telemetry.BackendAttrs(backendID, realModel))
+	held.start(metricsCtx, t0)
 	// Record gauges
 	s.metrics.RequestBodyBytesBuffered.Record(metricsCtx, float64(s.bufferedBytes.Load()))
 	if bal != nil {
@@ -1270,7 +1316,6 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// ── Per-backend concurrency guard ─────────────────────────────────────
 	release, ok := acquireSemaphore(r.Context(), st, backendID)
 	if !ok {
-		s.metrics.ActiveRequests.Add(metricsCtx, -1, telemetry.BackendAttrs(backendID, realModel))
 		capCtx.finishError(t0, "backend concurrency limit reached")
 		jsonError(w, "backend concurrency limit reached", http.StatusServiceUnavailable)
 		return
@@ -1280,23 +1325,15 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	rp := &httputil.ReverseProxy{
 		Transport:      s.transport,
 		Director:       director(targetURL, backend, newBody, opts.pathOverride, routeHeaders(res)),
-		ModifyResponse: s.modifyResponse(rid, backendID, modelName, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, r.Context(), capCtx, lbGroup, lbAffKey, st, bytesHeld, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
+		ModifyResponse: s.modifyResponse(rid, backendID, modelName, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, r.Context(), capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			s.bufferedBytes.Add(-bytesHeld)
-			s.metrics.RequestBodyBytesBuffered.Record(metricsCtx, float64(s.bufferedBytes.Load()))
-			s.metrics.ActiveRequests.Add(metricsCtx, -1, telemetry.BackendAttrs(backendID, realModel))
-			elapsed := time.Since(t0).Seconds()
-			s.metrics.RequestDuration.Record(metricsCtx, elapsed, telemetry.Attrs(backendID, realModel, "error"))
-			s.metrics.RequestsTotal.Add(metricsCtx, 1, telemetry.Attrs(backendID, realModel, "error"))
-			if bal != nil {
-				// A connection error or a cap hit counts against the
-				// backend and moves the pin; a client that went away or a
-				// timeout (backend busy, not dead) counts neither way.
-				outcome := classifyErrorResponse(err, r.Context().Err() != nil)
-				bal.CompleteAndDecr(backendID, false, outcome == outcomeNeutral, 0)
-				if outcome == outcomeFailure {
-					bal.InvalidatePin(lbGroup, lbAffKey)
-				}
+			// A connection error or a cap hit counts against the backend and
+			// moves the pin; a client that went away, a timeout (backend
+			// busy, not dead) or the proxy's own fault counts neither way.
+			outcome := classifyErrorResponse(err, r.Context().Err() != nil)
+			elapsed := held.complete("error", outcome)
+			if bal != nil && outcome == outcomeFailure {
+				bal.InvalidatePin(lbGroup, lbAffKey)
 			}
 			// r.URL has been rewritten by the director to the final upstream
 			// scheme/host/path; logger.SafeURL drops the caller's query string.
@@ -1309,7 +1346,114 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		},
 	}
 
+	held.sent = true
 	rp.ServeHTTP(w, r)
+}
+
+// ── What a request holds ─────────────────────────────────────────────────────
+
+// The pieces of work a panic can end (the "where" label of
+// hikyaku_panics_recovered_total; the balancer adds "balancer_monitor", the
+// loop sampler "loop_sample" and cmd/hikyaku its own).
+const (
+	whereRequest        = "request"         // the request's own goroutine
+	whereResponse       = "response"        // reading, metering or accounting for a response
+	whereResponseReader = "response_reader" // reading or parsing the upstream's bytes
+	whereUsageObserver  = "usage_observer"
+	whereCapture        = "capture"
+	whereReload         = "reload"
+)
+
+// proxyFaultError ends a piece of work on a fault of the proxy itself, never
+// of the backend. Its text is fixed.
+type proxyFaultError struct{ msg string }
+
+func (e *proxyFaultError) Error() string     { return e.msg }
+func (e *proxyFaultError) SafeError() string { return e.msg }
+
+// errProxyFault withholds a response that could not be processed or metered.
+var errProxyFault = &proxyFaultError{"internal error while processing the response"}
+
+// heldRequest is what one request counts in while it runs: the balancer's
+// in-flight count, the buffered bytes and llm_active_requests. All of it is
+// given back exactly once, by complete when the request ends the usual way or
+// else by abandon, so no refusal and no panic leaves a count behind. It is
+// used by the request's goroutine only.
+type heldRequest struct {
+	s         *Server
+	bal       *balancer.Balancer
+	backendID string
+	model     string
+	bytes     int64
+	ctx       context.Context // for metrics; set by start
+	t0        time.Time
+	sent      bool // handed to the reverse proxy
+	done      bool
+}
+
+// pick counts the request in on its backend, whether a group or the route
+// chose it.
+func (h *heldRequest) pick(backendID, model string) {
+	h.backendID, h.model = backendID, model
+	if h.bal != nil {
+		h.bal.Incr(backendID)
+		h.bal.Dispatch(backendID)
+	}
+}
+
+func (h *heldRequest) buffer(n int64) {
+	h.bytes = n
+	h.s.bufferedBytes.Add(n)
+}
+
+func (h *heldRequest) start(ctx context.Context, t0 time.Time) {
+	h.ctx, h.t0 = ctx, t0
+	h.s.metrics.ActiveRequests.Add(ctx, 1, telemetry.BackendAttrs(h.backendID, h.model))
+}
+
+// release gives back the buffered bytes and the active request, once.
+func (h *heldRequest) release() (first bool) {
+	if h.done {
+		return false
+	}
+	h.done = true
+	h.s.bufferedBytes.Add(-h.bytes)
+	if h.ctx != nil {
+		h.s.metrics.RequestBodyBytesBuffered.Record(h.ctx, float64(h.s.bufferedBytes.Load()))
+		h.s.metrics.ActiveRequests.Add(h.ctx, -1, telemetry.BackendAttrs(h.backendID, h.model))
+	}
+	return true
+}
+
+// complete gives everything back and accounts for the request: its duration
+// and count under status, and outcome with the balancer. It returns the
+// request's duration in seconds.
+func (h *heldRequest) complete(status string, outcome backendOutcome) (elapsed float64) {
+	elapsed = time.Since(h.t0).Seconds()
+	if !h.release() {
+		return elapsed
+	}
+	// First the count that steers traffic: nothing after it can keep it.
+	if h.bal != nil {
+		h.bal.CompleteAndDecr(h.backendID, outcome == outcomeSuccess, outcome == outcomeNeutral, 0)
+	}
+	h.s.metrics.RequestDuration.Record(h.ctx, elapsed, telemetry.Attrs(h.backendID, h.model, status))
+	h.s.metrics.RequestsTotal.Add(h.ctx, 1, telemetry.Attrs(h.backendID, h.model, status))
+	return elapsed
+}
+
+// abandon gives back what a request still holds when it ended without
+// complete: refused before it was sent, aborted, or by a panic. It counts
+// neither for nor against the backend.
+func (h *heldRequest) abandon() {
+	if !h.release() || h.bal == nil || h.backendID == "" {
+		return
+	}
+	if !h.sent {
+		h.bal.Withdraw(h.backendID)
+		return
+	}
+	h.bal.CompleteAndDecr(h.backendID, false, true, 0)
 }
 
 // ── Capture helpers ──────────────────────────────────────────────────────────
@@ -1318,14 +1462,29 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 // A nil *captureCtx is safe — every method is a no-op on nil receiver.
 type captureCtx struct {
 	slot    *capture.Slot
+	count   contain.Count
 	payload capture.Payload
 }
 
 // startCapture reserves a slot in c, the request generation's capture handle,
 // if its window is open, and assembles the request-side payload. Returns nil
 // if capture is disabled or the window is closed — callers should treat that
-// nil as "do nothing".
+// nil as "do nothing". A panic, an embedder's filter's say, captures nothing:
+// a debugging aid never costs the request.
 func (s *Server) startCapture(c *capture.Capture, r *http.Request, rid string, t0 time.Time,
+	virtualModel, realModel, backendID, protocol string, streaming bool,
+	rawBody, resolvedBody []byte,
+) (cc *captureCtx) {
+	if !contain.DoInRequest(whereCapture, s.metrics.PanicRecovered, func() {
+		cc = s.reserveCapture(c, r, rid, t0, virtualModel, realModel, backendID, protocol, streaming, rawBody, resolvedBody)
+	}) {
+		return nil
+	}
+	return cc
+}
+
+// reserveCapture is startCapture's work.
+func (s *Server) reserveCapture(c *capture.Capture, r *http.Request, rid string, t0 time.Time,
 	virtualModel, realModel, backendID, protocol string, streaming bool,
 	rawBody, resolvedBody []byte,
 ) *captureCtx {
@@ -1353,7 +1512,8 @@ func (s *Server) startCapture(c *capture.Capture, r *http.Request, rid string, t
 		return nil
 	}
 	return &captureCtx{
-		slot: slot,
+		slot:  slot,
+		count: s.metrics.PanicRecovered,
 		payload: capture.Payload{
 			RequestID: rid,
 			Timestamp: t0.UTC().Format(time.RFC3339Nano),
@@ -1378,11 +1538,17 @@ func (c *captureCtx) finishSuccess(t0 time.Time, resp capture.ResponseSnapshot) 
 	if c == nil {
 		return
 	}
-	c.payload.Response = resp
-	c.payload.Timing = timing(t0)
-	if err := c.slot.Write(c.payload); err != nil {
-		log.Printf("[capture] write failed for %s: %s", c.payload.RequestID, logger.SafeErr(err))
-	}
+	c.write(t0, resp)
+}
+
+func (c *captureCtx) write(t0 time.Time, resp capture.ResponseSnapshot) {
+	contain.DoInRequest(whereCapture, c.count, func() {
+		c.payload.Response = resp
+		c.payload.Timing = timing(t0)
+		if err := c.slot.Write(c.payload); err != nil {
+			log.Printf("[capture] write failed for %s: %s", c.payload.RequestID, logger.SafeErr(err))
+		}
+	})
 }
 
 // finishError records a pre-response error and writes the capture file.
@@ -1390,11 +1556,7 @@ func (c *captureCtx) finishError(t0 time.Time, msg string) {
 	if c == nil {
 		return
 	}
-	c.payload.Response = capture.ResponseSnapshot{Error: msg}
-	c.payload.Timing = timing(t0)
-	if err := c.slot.Write(c.payload); err != nil {
-		log.Printf("[capture] write failed for %s: %s", c.payload.RequestID, logger.SafeErr(err))
-	}
+	c.write(t0, capture.ResponseSnapshot{Error: msg})
 }
 
 // upstreamURL is the URL sent to the backend, as rewritten by the director,
@@ -1739,12 +1901,14 @@ func logMessageContent(rid string, body map[string]interface{}) {
 }
 
 // modifyResponse returns a ModifyResponse function that instruments the
-// upstream response with telemetry.
-func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, backendType string, timeoutSec int, streaming bool, t0 time.Time, metricsCtx, reqCtx context.Context, capCtx *captureCtx, lbGroup, lbAffKey string, st *runtimeState, bytesHeld int64, loopRoute *streamLoopRoute) func(*http.Response) error {
+// upstream response with telemetry. A panic in it withholds the response (a
+// 502): part of it may be unread, unparsed or not metered.
+func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, backendType string, timeoutSec int, streaming bool, t0 time.Time, metricsCtx, reqCtx context.Context, capCtx *captureCtx, lbGroup, lbAffKey string, st *runtimeState, held *heldRequest, loopRoute *streamLoopRoute) func(*http.Response) error {
 	bal := st.bal // the request's generation: the balancer it was counted in on
 	rlog := st.log
 	logVirtual, logReal := logModels(st.cfg, virtualModel, realModel) // caller text only if a configured route
-	return func(resp *http.Response) error {
+	count := s.metrics.PanicRecovered
+	modify := func(resp *http.Response) error {
 		statusStr := fmt.Sprintf("%d", resp.StatusCode)
 		// Moonshot reports the cache-write split by lifetime only in the
 		// response headers of its OpenAI-lane API; read them before the body
@@ -1753,6 +1917,10 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 		if backendType == "openai" {
 			headerSplit = moonshotCacheWriteSplit(resp.Header)
 		}
+
+		// The idle timeout reads the body on a goroutine of its own, where a
+		// panic would end the process.
+		resp.Body = &containedBody{ReadCloser: resp.Body, count: count}
 
 		// Wrap with idle timeout if configured — cancels if no bytes
 		// flow for timeout_seconds. Applied before any other wrappers.
@@ -1791,7 +1959,8 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			tooLarge(err, false)
 			return err
 		}
-		resp.Body = newCappedBody(resp.Body, maxBody)
+		// Around the decoder too, which runs on this request's goroutine.
+		resp.Body = &containedBody{ReadCloser: newCappedBody(resp.Body, maxBody), count: count}
 
 		if streaming && resp.StatusCode == http.StatusOK {
 			// Pick the parser that matches the upstream protocol. SSE parsing
@@ -1835,23 +2004,31 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 				ReadCloser: resp.Body,
 				parser:     parser,
 				tee:        teeWriter,
+				count:      count,
 				onClose: func(readErr error) {
+					// The stream has been passed on, so it is metered and
+					// accounted for whatever happens: a panic in one step
+					// does not take the ones after it along.
+					step := func(f func()) { contain.DoInRequest(whereResponse, count, f) }
 					var capErr *responseTooLargeError
 					if errors.As(readErr, &capErr) {
 						tooLarge(capErr, true)
 					}
-					s.bufferedBytes.Add(-bytesHeld)
-					s.metrics.RequestBodyBytesBuffered.Record(metricsCtx, float64(s.bufferedBytes.Load()))
-					parser.recordFinal()
-					counts := parser.usage()
-					if backendType == "openai" {
-						counts = counts.withCacheWriteSplit(headerSplit)
-					}
-					trip := parser.abortTrip()
+					var counts usageCounts
+					var trip *loopTrip
 					var loopChannel string
-					if trip != nil {
-						loopChannel = trip.channel.String()
-					}
+					step(parser.recordFinal)
+					step(func() {
+						counts = parser.usage()
+						if backendType == "openai" {
+							counts = counts.withCacheWriteSplit(headerSplit)
+						}
+					})
+					step(func() {
+						if trip = parser.abortTrip(); trip != nil {
+							loopChannel = trip.channel.String()
+						}
+					})
 					endReason := streamEndReason(trip, readErr, reqCtx)
 					s.emitUsage(UsageEvent{
 						Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
@@ -1863,18 +2040,14 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						Streamed: true, Status: status, Duration: time.Since(t0),
 						EndReason: endReason, LoopChannel: loopChannel,
 					})
-					elapsed := time.Since(t0).Seconds()
-					s.metrics.ActiveRequests.Add(metricsCtx, -1, telemetry.BackendAttrs(backendID, realModel))
-					s.metrics.RequestDuration.Record(metricsCtx, elapsed, telemetry.Attrs(backendID, realModel, statusStr))
-					s.metrics.RequestsTotal.Add(metricsCtx, 1, telemetry.Attrs(backendID, realModel, statusStr))
+					// A stream the backend failed (a read error before its end,
+					// or a cap hit) counts against its health and moves the
+					// pin, as on the 502 path (the ErrorHandler). A client that
+					// went away or a timeout counts neither way and keeps the
+					// pin.
+					outcome := classifyStreamEnd(endReason, readErr)
+					elapsed := held.complete(statusStr, outcome)
 					if bal != nil {
-						// A stream the backend failed (a read error before its
-						// end, or a cap hit) counts against its health and
-						// moves the pin, as on the 502 path (the ErrorHandler).
-						// A client that went away or a timeout counts neither
-						// way and keeps the pin.
-						outcome := classifyStreamEnd(endReason, readErr)
-						bal.CompleteAndDecr(backendID, outcome == outcomeSuccess, outcome == outcomeNeutral, 0)
 						switch {
 						case outcome == outcomeFailure:
 							bal.InvalidatePin(lbGroup, lbAffKey)
@@ -1916,14 +2089,35 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 				}
 				return err
 			}
-			elapsed := time.Since(t0).Seconds()
-			s.bufferedBytes.Add(-bytesHeld)
-			s.metrics.RequestBodyBytesBuffered.Record(metricsCtx, float64(s.bufferedBytes.Load()))
-			s.metrics.ActiveRequests.Add(metricsCtx, -1, telemetry.BackendAttrs(backendID, realModel))
-			s.metrics.RequestDuration.Record(metricsCtx, elapsed, telemetry.Attrs(backendID, realModel, statusStr))
-			s.metrics.RequestsTotal.Add(metricsCtx, 1, telemetry.Attrs(backendID, realModel, statusStr))
+
+			// Meter first: a response whose usage the observer did not take is
+			// not served, and is accounted for as the 502 it becomes.
+			var counts usageCounts
+			if resp.StatusCode == http.StatusOK {
+				counts = extractNonStreamingUsage(data, backendID, realModel, backendType, s.metrics, metricsCtx)
+				if backendType == "openai" {
+					counts = counts.withCacheWriteSplit(headerSplit)
+				}
+			}
+			if !s.emitUsage(UsageEvent{
+				Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
+				Backend: backendID, BackendType: backendType,
+				PromptTokens: counts.prompt, CompletionTokens: counts.completion,
+				CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
+				CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
+				ReasoningTokens: counts.reasoning, WebSearchRequests: counts.webSearch,
+				Streamed: false, Status: resp.StatusCode, Duration: time.Since(t0),
+				EndReason: EndComplete,
+			}) {
+				return errProxyFault
+			}
+
+			outcome := outcomeSuccess
+			if resp.StatusCode != http.StatusOK {
+				outcome = outcomeFailure
+			}
+			elapsed := held.complete(statusStr, outcome)
 			if bal != nil {
-				bal.CompleteAndDecr(backendID, resp.StatusCode == http.StatusOK, false, 0)
 				// Invalidate pin based on group failover config (5xx always + configured codes)
 				if lbGroup != "" {
 					if grp, ok := st.cfg.Groups[lbGroup]; ok && grp.ShouldFailoverOnCode(resp.StatusCode) {
@@ -1948,24 +2142,6 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					rlog.Body("[%s] upstream error body: %s", rid, data[:min(len(data), maxErrorBodyLog)])
 				}
 			}
-
-			var counts usageCounts
-			if resp.StatusCode == http.StatusOK {
-				counts = extractNonStreamingUsage(data, backendID, realModel, backendType, s.metrics, metricsCtx)
-				if backendType == "openai" {
-					counts = counts.withCacheWriteSplit(headerSplit)
-				}
-			}
-			s.emitUsage(UsageEvent{
-				Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
-				Backend: backendID, BackendType: backendType,
-				PromptTokens: counts.prompt, CompletionTokens: counts.completion,
-				CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
-				CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
-				ReasoningTokens: counts.reasoning, WebSearchRequests: counts.webSearch,
-				Streamed: false, Status: resp.StatusCode, Duration: time.Since(t0),
-				EndReason: EndComplete,
-			})
 
 			// L4: log non-streaming response content
 			if rlog.level() >= logger.LevelContent {
@@ -1993,6 +2169,12 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			}
 		}
 		return nil
+	}
+	return func(resp *http.Response) (err error) {
+		if !contain.DoInRequest(whereResponse, count, func() { err = modify(resp) }) {
+			return errProxyFault // the reverse proxy closes resp.Body
+		}
+		return err
 	}
 }
 

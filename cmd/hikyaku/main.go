@@ -102,39 +102,29 @@ func main() {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
-	go func() {
+	go serve("proxy server", metrics.PanicRecovered, func() error {
 		tls := cfg.Server.TLS
 		addr := boundAddr(cfg.Server.Host, proxyLn)
 		if tls.Cert != "" && tls.Key != "" {
 			log.Printf("[hikyaku] listening on %s (TLS)", addr)
-			if err := proxyServer.ServeTLS(proxyLn, tls.Cert, tls.Key); err != http.ErrServerClosed {
-				log.Fatalf("proxy server: %v", err)
-			}
-		} else {
-			// Validated earlier: allow_plaintext must be true to reach here.
-			log.Printf("[hikyaku] listening on %s (PLAINTEXT — allow_plaintext: true)", addr)
-			if err := proxyServer.Serve(proxyLn); err != http.ErrServerClosed {
-				log.Fatalf("proxy server: %v", err)
-			}
+			return proxyServer.ServeTLS(proxyLn, tls.Cert, tls.Key)
 		}
-	}()
+		// Validated earlier: allow_plaintext must be true to reach here.
+		log.Printf("[hikyaku] listening on %s (PLAINTEXT — allow_plaintext: true)", addr)
+		return proxyServer.Serve(proxyLn)
+	})
 
 	if metricsServer != nil {
-		go func() {
+		go serve("metrics server", metrics.PanicRecovered, func() error {
 			mt := cfg.Telemetry.Prometheus.TLS
 			addr := boundAddr(cfg.Telemetry.Prometheus.Host, metricsLn)
 			if mt.Cert != "" && mt.Key != "" {
 				log.Printf("[hikyaku] metrics on %s%s (TLS)", addr, cfg.Telemetry.Prometheus.Path)
-				if err := metricsServer.ServeTLS(metricsLn, mt.Cert, mt.Key); err != http.ErrServerClosed {
-					log.Fatalf("metrics server: %v", err)
-				}
-			} else {
-				log.Printf("[hikyaku] metrics on %s%s", addr, cfg.Telemetry.Prometheus.Path)
-				if err := metricsServer.Serve(metricsLn); err != http.ErrServerClosed {
-					log.Fatalf("metrics server: %v", err)
-				}
+				return metricsServer.ServeTLS(metricsLn, mt.Cert, mt.Key)
 			}
-		}()
+			log.Printf("[hikyaku] metrics on %s%s", addr, cfg.Telemetry.Prometheus.Path)
+			return metricsServer.Serve(metricsLn)
+		})
 	}
 
 	// ── Signal handling ────────────────────────────────────────────────────
@@ -143,35 +133,33 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	signal.Notify(hup, syscall.SIGHUP)
 
-	go func() {
-		for range hup {
-			log.Println("[hikyaku] SIGHUP received — reloading config")
-			newCfg, err := config.Load(cfgPath)
-			switch {
-			case err != nil:
-				log.Printf("[hikyaku] config reload failed: %s (keeping old config)", configError(err))
-				logger.BodyErr("[hikyaku] config reload failed, detail", err)
+	go onSignal(hup, "reload", metrics.PanicRecovered, func() {
+		log.Println("[hikyaku] SIGHUP received — reloading config")
+		newCfg, err := config.Load(cfgPath)
+		switch {
+		case err != nil:
+			log.Printf("[hikyaku] config reload failed: %s (keeping old config)", configError(err))
+			logger.BodyErr("[hikyaku] config reload failed, detail", err)
+			logger.Apply(srv.Config().Server.LogLevel)
+		default:
+			// ApplyConfig enforces the TLS policy on reload too, and
+			// refuses a change to a field only a restart applies (listen
+			// address, TLS files, metrics listener, journal, ...) rather
+			// than run a config other than the file's.
+			if perr := srv.ApplyConfig(newCfg); perr != nil {
+				log.Printf("[hikyaku] config reload rejected: %s (keeping old config)", configError(perr))
+				logger.BodyErr("[hikyaku] config reload rejected, detail", perr)
 				logger.Apply(srv.Config().Server.LogLevel)
-			default:
-				// ApplyConfig enforces the TLS policy on reload too, and
-				// refuses a change to a field only a restart applies (listen
-				// address, TLS files, metrics listener, journal, ...) rather
-				// than run a config other than the file's.
-				if perr := srv.ApplyConfig(newCfg); perr != nil {
-					log.Printf("[hikyaku] config reload rejected: %s (keeping old config)", configError(perr))
-					logger.BodyErr("[hikyaku] config reload rejected, detail", perr)
-					logger.Apply(srv.Config().Server.LogLevel)
-				} else {
-					logger.Apply(newCfg.Server.LogLevel)
-				}
+			} else {
+				logger.Apply(newCfg.Server.LogLevel)
 			}
-			probeBackends(srv.Config(), srv.OutboundTransport())
 		}
-	}()
+		probeBackends(srv.Config(), srv.OutboundTransport())
+	})
 
 	// Installs SIGUSR1 handler for the capture feature in debug builds;
 	// no-op in hardened builds (see buildmode_debug.go / buildmode_hardened.go).
-	installCaptureSignal(srv)
+	installCaptureSignal(srv, metrics.PanicRecovered)
 
 	<-quit
 

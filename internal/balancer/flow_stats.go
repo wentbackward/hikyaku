@@ -35,6 +35,13 @@ func (fs *FlowStats) Dispatch() {
 	fs.lastDispatched = time.Now()
 }
 
+// Withdraw takes back a Dispatch whose request was never sent.
+func (fs *FlowStats) Withdraw() {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.dispatched--
+}
+
 // Complete records that a request completed (regardless of outcome).
 func (fs *FlowStats) Complete(success, timedOut bool, ttftMs float64) {
 	fs.mu.Lock()

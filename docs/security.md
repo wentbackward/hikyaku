@@ -185,6 +185,25 @@ Two reads the proxy makes on its own behalf are capped in decoded bytes too, wit
 
 A cap hit is counted in `hikyaku_response_too_large_total` ([metrics](metrics.md)), reported to an embedder as `UsageEvent.EndReason` `response_too_large` ([usage events](metrics.md#per-request-usage-events)), and logged at level 1 as `[<rid>] upstream response refused: <key and cap>` (or `cut off` for a stream): no response bytes, in any build.
 
+## Faults in the proxy
+
+A bug that makes the proxy panic ends the piece of work it happened in, not the process. Each recovered panic is logged as one `[panic] recovered in <where>: ...` line and counted in `hikyaku_panics_recovered_total{where}` ([metrics](metrics.md)). The line holds the kind of fault and the functions and lines it passed through, never the text of the panic's value or an argument, since either can quote a request. Alert on any increase: the proxy goes on, but the bug is real.
+
+| `where` | What ends | What a caller sees |
+|---|---|---|
+| `request` | The request | The connection closes without a response (or in the middle of one) |
+| `response_reader` | The response being read or parsed; it counts as [the backend's failure](configuration.md#health-signals) | `502`, or a stream that breaks off |
+| `response` | Processing one response | `502`; a stream that has ended is still metered and accounted for |
+| `usage_observer` | The embedder's usage callback | `502`, so nothing is served unmetered; a stream has already been passed on |
+| `capture`, `loop_sample` | One debugging file | Nothing |
+| `balancer_monitor` | One backend's monitor, which starts again after its interval (at least 5 seconds); the backend keeps its last known state meanwhile | Nothing |
+| `reload` | One reload: the live configuration stays in use | Nothing |
+| `listener` | The process, on purpose: without its listener it must be restarted | The connection closes |
+
+What a request held (its place in the load balancer's count, its concurrency slot, its buffered bytes) is given back however it ends.
+
+**Some faults cannot be contained.** The Go runtime ends the process on an unrecoverable error: a concurrent map write, a stack overflow, memory exhaustion. So does a panic on a goroutine of a library or of an embedder. These can only be prevented (the race tests run every route setting on all three API formats under concurrent requests and reloads), so run the proxy under something that restarts it: `restart: unless-stopped` in Compose, `Restart=always` in systemd, a Kubernetes Deployment. When the process ends, every open connection closes and new ones are refused until it is back; clients must retry.
+
 ## Hardened build
 
 For deployments where any of the above features are a concern, use the hardened variant. It is published as a container image alongside the regular one on every release — pull the `-hardened`-suffixed tag:

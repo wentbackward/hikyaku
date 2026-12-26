@@ -148,7 +148,9 @@ func WithTransportFactory(f TransportFactory) Option {
 // the pro control plane uses to meter token usage per route and per caller. Core
 // already computes these counts for its metrics; the observer surfaces them per
 // request (with the request context, so an embedder can recover a principal it
-// set in middleware). A nil observer leaves core's behavior unchanged.
+// set in middleware). A nil observer leaves core's behavior unchanged. A
+// non-streamed response whose observer panics is withheld (a 502), so nothing
+// is served unmetered; see UsageObserver.
 func WithUsageObserver(o UsageObserver) Option {
 	return proxy.WithUsageObserver(o)
 }

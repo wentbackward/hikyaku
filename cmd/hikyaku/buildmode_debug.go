@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/wentbackward/hikyaku/internal/contain"
 	"github.com/wentbackward/hikyaku/internal/proxy"
 )
 
@@ -33,18 +34,16 @@ ____  _____   __  ___ _   _ ___ _    ___
 }
 
 // installCaptureSignal wires SIGUSR1 to the capture feature.
-func installCaptureSignal(srv *proxy.Server) {
+func installCaptureSignal(srv *proxy.Server, count contain.Count) {
 	usr1 := make(chan os.Signal, 1)
 	signal.Notify(usr1, syscall.SIGUSR1)
-	go func() {
-		for range usr1 {
-			c := srv.Capture()
-			if c == nil {
-				log.Println("[hikyaku] SIGUSR1 received — message capture disabled; enable sig_message_capture in config")
-				continue
-			}
-			n := c.Arm()
-			log.Printf("[hikyaku] SIGUSR1 received — capturing next %d requests to %s", n, c.OutputFolder())
+	go onSignal(usr1, "capture", count, func() {
+		c := srv.Capture()
+		if c == nil {
+			log.Println("[hikyaku] SIGUSR1 received — message capture disabled; enable sig_message_capture in config")
+			return
 		}
-	}()
+		n := c.Arm()
+		log.Printf("[hikyaku] SIGUSR1 received — capturing next %d requests to %s", n, c.OutputFolder())
+	})
 }

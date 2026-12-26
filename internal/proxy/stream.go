@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wentbackward/hikyaku/internal/contain"
 	"github.com/wentbackward/hikyaku/internal/telemetry"
 )
 
@@ -822,6 +823,46 @@ func (b *idleTimeoutBody) Close() error {
 	return b.rc.Close()
 }
 
+// ── containedBody ─────────────────────────────────────────────────────────────
+
+// readerPanicError is the read error of a response whose reader panicked. It
+// is an upstream read error like any other: it ends this response only and
+// counts against the backend.
+type readerPanicError struct{}
+
+func (readerPanicError) Error() string       { return "internal error while reading the response" }
+func (e readerPanicError) SafeError() string { return e.Error() }
+
+// containedBody turns a panic while rc is read into a readerPanicError, which
+// every later Read returns: rc's state is unknown by then, so it is not read
+// again. It goes around the upstream body, which the idle timeout's goroutine
+// reads (a panic there would end the process), and around the decoded one,
+// which the request's goroutine reads: with an error the response is closed,
+// metered and accounted for as usual, with a panic it would not be.
+type containedBody struct {
+	io.ReadCloser
+	count contain.Count
+	err   error
+}
+
+func (b *containedBody) Read(p []byte) (n int, err error) {
+	if b.err != nil {
+		return 0, b.err
+	}
+	if !contain.Do(whereResponseReader, b.count, func() { n, err = b.ReadCloser.Read(p) }) {
+		b.err = readerPanicError{}
+		return 0, b.err
+	}
+	return n, err
+}
+
+func (b *containedBody) Close() (err error) {
+	if !contain.Do(whereResponseReader, b.count, func() { err = b.ReadCloser.Close() }) {
+		return readerPanicError{}
+	}
+	return err
+}
+
 // ── interceptedBody ───────────────────────────────────────────────────────────
 
 // interceptedBody wraps an http.Response body, feeding bytes through the
@@ -840,6 +881,7 @@ type interceptedBody struct {
 	io.ReadCloser
 	parser    streamParser
 	tee       io.Writer
+	count     contain.Count // counts recovered panics; nil = not counted
 	onClose   func(error)
 	closeOnce sync.Once
 	readErr   error
@@ -847,9 +889,26 @@ type interceptedBody struct {
 	aborted        bool   // the parser cut the stream; serve tail, then EOF
 	tail           []byte // unsent part of the abort tail
 	upstreamClosed bool
+	parserPanicked bool // the parser's state is unknown: end the stream
 }
 
+// Read passes on the next bytes the parser has seen. A parser that panics
+// ends the stream like a reader that does: bytes it did not see would be
+// passed on unmetered.
 func (b *interceptedBody) Read(p []byte) (n int, err error) {
+	if b.parserPanicked {
+		return 0, readerPanicError{}
+	}
+	if !contain.Do(whereResponseReader, b.count, func() { n, err = b.read(p) }) {
+		b.parserPanicked = true
+		b.readErr = readerPanicError{}
+		_ = b.closeUpstream()
+		return 0, b.readErr
+	}
+	return n, err
+}
+
+func (b *interceptedBody) read(p []byte) (n int, err error) {
 	if b.aborted {
 		return b.readTail(p)
 	}
@@ -914,11 +973,14 @@ func (b *interceptedBody) closeUpstream() error {
 	return b.ReadCloser.Close()
 }
 
-func (b *interceptedBody) Close() error {
+func (b *interceptedBody) Close() (err error) {
+	// Deferred: a usage observer may end the request with
+	// http.ErrAbortHandler, and the backend is released all the same.
+	defer func() { err = b.closeUpstream() }()
 	b.closeOnce.Do(func() {
 		if b.onClose != nil {
 			b.onClose(b.readErr)
 		}
 	})
-	return b.closeUpstream()
+	return nil
 }

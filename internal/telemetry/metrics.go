@@ -2,6 +2,7 @@
 package telemetry
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -28,6 +29,7 @@ type Metrics struct {
 	StreamRatio              metric.Float64Histogram // stream loop detection: deflate ratio per evaluated window
 	StreamLoopTrips          metric.Int64Counter     // stream loop detection: trips by mode
 	ResponseTooLarge         metric.Int64Counter     // responses refused or cut off at a decoded response cap
+	PanicsRecovered          metric.Int64Counter     // panics that ended one piece of work instead of the process
 }
 
 // StreamRatioBuckets are the hikyaku_stream_ratio bucket boundaries: 0.10 to
@@ -166,6 +168,13 @@ func New(provider metric.MeterProvider) (*Metrics, error) {
 		return nil, err
 	}
 
+	panics, err := meter.Int64Counter("hikyaku_panics_recovered_total",
+		metric.WithDescription("Panics the proxy recovered from, by the piece of work they ended"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Metrics{
 		RequestDuration:          reqDur,
 		TTFT:                     ttft,
@@ -182,7 +191,17 @@ func New(provider metric.MeterProvider) (*Metrics, error) {
 		StreamRatio:              streamRatio,
 		StreamLoopTrips:          loopTrips,
 		ResponseTooLarge:         tooLarge,
+		PanicsRecovered:          panics,
 	}, nil
+}
+
+// PanicRecovered counts a recovered panic under where, the piece of work it
+// ended. A nil m counts nothing.
+func (m *Metrics) PanicRecovered(where string) {
+	if m == nil || m.PanicsRecovered == nil {
+		return
+	}
+	m.PanicsRecovered.Add(context.Background(), 1, metric.WithAttributes(attribute.String("where", where)))
 }
 
 // Attrs returns a MeasurementOption carrying the standard label set.
