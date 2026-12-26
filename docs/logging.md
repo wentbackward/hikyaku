@@ -25,7 +25,7 @@ Send `SIGHUP` to reload the entire config, log level, and re-probe all backends 
 docker kill --signal=HUP hikyaku
 ```
 
-If the new config fails to parse, or changes a field only a restart applies (listen address, TLS files, metrics listener, journal, ...), the old config is kept and an error is logged. In-flight requests continue with the old config; new requests pick up the new config. The restart-only fields are listed in [Reloading the config](configuration.md#reloading-the-config).
+If the new config fails to parse, or changes a field only a restart applies (listen address, TLS files, metrics listener, journal, ...), the old config is kept and an error is logged. In-flight requests continue with the old config; new requests pick up the new config. The restart-only fields are listed in [settings that need a restart](configuration-reference.md#settings-that-need-a-restart).
 
 A reload (SIGHUP or an embedder's apply) also rebuilds the capture handle, the stream-loop sample writer and the load balancer, and logs any deprecation notice for the new config (for example the removed `loop_detection` key) once.
 

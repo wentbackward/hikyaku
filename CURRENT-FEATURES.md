@@ -48,7 +48,7 @@
 
 ## Security
 - **TLS enforcement** — refuses to start without TLS unless explicitly opted in (inspect); mandatory in hardened
-- **Configurable TLS floor** — `server.min_tls_version` (`1.3` default, `1.2` for lagging infra); applied inbound + outbound
+- **Configurable TLS floor** — `server.min_tls_version` (`1.3` default, `1.2` for lagging infra); enforced inbound + outbound by the hardened build only
 - **Constant-time auth** — bearer token comparison
 - **No credential passthrough** — caller `Authorization`, API-key headers, `Proxy-Authorization`, `Cookie` and trailers are stripped before forwarding; only the backend's own `api_key` is sent ([security](docs/security.md#upstream-credentials))
 - **Caller's own provider login** — opt-in per `anthropic` backend (`forward_caller_authorization`): the caller's `Authorization` is sent to that backend only; a request without one is a 401 ([details](docs/configuration.md#forwarding-the-callers-own-login))
@@ -63,6 +63,8 @@
 
 ## Operations
 - **Hot reload** — SIGHUP updates config, log level, probes without restart; a config that changes a restart-only field (listen address, TLS files, metrics listener, journal) is refused as a whole and the running config kept ([details](docs/configuration.md#reloading-the-config))
+- **Unknown settings are reported** — a setting that does not exist is named with its line in a warning; an embedder can refuse such a config ([details](docs/configuration.md#embedding-the-schema-and-strict-settings))
+- **Config schema** — a machine-readable description of every setting, for embedders; the [configuration reference](docs/configuration-reference.md) is generated from it
 - **Per-backend concurrency limits** — semaphore-based, config-driven
 - **Per-backend timeouts** — independent timeout per backend
 - **Config map syntax** — YAML map keys auto-become `id`/`virtual_model`

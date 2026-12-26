@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// hardenedBuild reports which build this is.
+const hardenedBuild = true
+
 // hardenedListenPolicy enforces the hardened transit posture, regardless of
 // allow_plaintext: inbound TLS is mandatory and every type:openai backend must
 // use an https:// base_url. It runs at the explicit ValidateListenPolicy gate

@@ -111,7 +111,7 @@ Both formats produce identical results. An explicit `id` / `virtual_model` insid
 
 Secrets use `${ENV_VAR}` syntax — resolved at startup, never stored in config. Hot-reload with `SIGHUP` — config, log level, and backend probes update without restart (a change to a [restart-only field](docs/configuration.md#reloading-the-config) such as the listen port is refused and the running config kept).
 
-See the [full configuration reference](docs/configuration.md) for details on auth types, TLS, auto-routing, and parameter profiles.
+See [Configuration](docs/configuration.md) for details on auth types, TLS, auto-routing, and parameter profiles, and the [configuration reference](docs/configuration-reference.md) for every setting.
 
 ## Routing in depth
 
@@ -386,6 +386,7 @@ The hardened tag **compiles out** (not just disables) SIGUSR1 capture, log level
 ## Documentation
 
 - **[Configuration](docs/configuration.md)** — backends, routes, virtual models, parameter profiles, TLS
+- **[Configuration reference](docs/configuration-reference.md)** — every setting with its default and limits
 - **[Logging and diagnostics](docs/logging.md)** — log levels, interaction IDs, request journal, hot reload
 - **[Metrics](docs/metrics.md)** — OTel/Prometheus metrics reference
 - **[Security](docs/security.md)** — threat model, transport, prompt-exposing features, hardened build

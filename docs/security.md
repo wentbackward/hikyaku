@@ -32,7 +32,7 @@ If neither condition is met, startup fails with a clear message pointing at both
 
 **In the hardened build, plaintext is not an option at all.** `allow_plaintext` is ignored: the gateway refuses to start without `server.tls.cert` + `key`, and a non-loopback metrics bind likewise requires TLS. See [Hardened build](#hardened-build).
 
-**Minimum TLS version.** `server.min_tls_version` sets the floor for both legs — `"1.3"` (default) or `"1.2"`. In the inspect build this tightens Go's defaults when set; in the hardened build it is the enforced minimum. Lower it to `"1.2"` only to accommodate clients or backends on lagging infrastructure — never below. This is a deliberate no-lock-in knob: hardened pins a strong default but does not strand operators who can't yet reach 1.3.
+**Minimum TLS version.** `server.min_tls_version` sets the floor for both legs — `"1.3"` (default) or `"1.2"`. Only the hardened build enforces it; in the default build it has no effect and Go's own minimum (TLS 1.2) applies. Lower it to `"1.2"` only to accommodate clients or backends on lagging infrastructure — never below. This is a deliberate no-lock-in knob: hardened pins a strong default but does not strand operators who can't yet reach 1.3.
 
 See [TLS with Tailscale](#tls-with-tailscale) for provisioning a cert on a tailnet.
 
@@ -257,7 +257,7 @@ In addition to compiling out the exposure features above, the hardened build **a
 |---|---|---|
 | Inbound TLS | Optional (`allow_plaintext` escape hatch) | **Mandatory** — refuses to start without `server.tls`; `allow_plaintext` ignored |
 | OpenAI-lane backend scheme | `http://` allowed | **`https://` required** for `type: openai` backends |
-| Minimum TLS version | Go default | Configurable floor, default **TLS 1.3** (`server.min_tls_version: "1.2"` to support lagging clients) |
+| Minimum TLS version | Go default (`server.min_tls_version` has no effect) | Configurable floor, default **TLS 1.3** (`server.min_tls_version: "1.2"` to support lagging clients) |
 | Affinity key derivation | Unkeyed FNV-1a | **Keyed HMAC-SHA256** with a per-process random key (no precomputation/confirmation oracle) |
 | Request-buffer wiping | None (GC only) | Outbound body zeroed after forward; raw inbound body wiped early |
 | Process memory (Linux) | None | `mlockall` (no swap), `PR_SET_DUMPABLE=0` (no non-root ptrace), `RLIMIT_CORE=0` (no core dumps) |

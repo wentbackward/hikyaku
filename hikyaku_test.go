@@ -242,3 +242,40 @@ func TestFacade_SafeErrAndSafeURL(t *testing.T) {
 		t.Errorf("SafeURL = %q, want %q", got, want)
 	}
 }
+
+// An embedder builds forms from the schema and refuses a document with a
+// setting the proxy does not know, naming the place; without strict mode the
+// same document loads, and the embedder can still list what is ignored.
+func TestFacade_SchemaAndStrictSettings(t *testing.T) {
+	schema := hikyaku.ConfigSchema()
+	if schema.Version == "" || len(schema.Rules) == 0 || len(schema.Settings) == 0 || schema.Settings[0].Type != hikyaku.SettingObject {
+		t.Fatalf("schema: %+v", schema)
+	}
+
+	raw := []byte("backends:\n  - id: b\n    type: openai\n    base_url: \"https://localhost:9/v1\"\n    api_kee: k\n")
+	want := hikyaku.UnknownSetting{Path: "backends[0].api_kee", Line: 5}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, load := range map[string]func(...hikyaku.ConfigOption) (*hikyaku.Config, error){
+		"LoadConfig":  func(o ...hikyaku.ConfigOption) (*hikyaku.Config, error) { return hikyaku.LoadConfig(path, o...) },
+		"ParseConfig": func(o ...hikyaku.ConfigOption) (*hikyaku.Config, error) { return hikyaku.ParseConfig(raw, o...) },
+		"ParseConfigWithLookup": func(o ...hikyaku.ConfigOption) (*hikyaku.Config, error) {
+			return hikyaku.ParseConfigWithLookup(raw, os.Getenv, o...)
+		},
+	} {
+		cfg, err := load()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := cfg.UnknownSettings(); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: UnknownSettings = %v, want %v", name, got, want)
+		}
+		_, err = load(hikyaku.WithStrictSettings())
+		var unknown *hikyaku.UnknownSettingsError
+		if !errors.As(err, &unknown) || len(unknown.Settings) != 1 || unknown.Settings[0] != want {
+			t.Errorf("%s, strict: %v, want %v", name, err, want)
+		}
+	}
+}

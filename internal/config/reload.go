@@ -21,10 +21,7 @@ import (
 //
 // Every other field is re-applied by a reload. TestConfigFieldsAreClassifiedForReload
 // fails when a field is added to Config without a decision here.
-var nonReloadable = []struct {
-	path  string
-	value func(*Config) any
-}{
+var nonReloadable = []startupOnly{
 	{"server.host", func(c *Config) any { return c.Server.Host }},
 	{"server.port", func(c *Config) any { return c.Server.Port }},
 	{"server.tls.cert", func(c *Config) any { return c.Server.TLS.Cert }},
@@ -42,6 +39,11 @@ var nonReloadable = []struct {
 	{"telemetry.prometheus.tls.key", func(c *Config) any { return c.Telemetry.Prometheus.TLS.Key }},
 	{"journal.enabled", func(c *Config) any { return c.Journal.Enabled }},
 	{"journal.otlp_endpoint", func(c *Config) any { return c.Journal.OTLPEndpoint }},
+}
+
+type startupOnly struct {
+	path  string
+	value func(*Config) any
 }
 
 // NonReloadableFields returns the YAML paths of every field a reload cannot

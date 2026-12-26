@@ -2,6 +2,18 @@
 
 All configuration lives in a single YAML file (default: `config.yaml`). Secrets use `${ENV_VAR}` syntax and are resolved at startup from the environment.
 
+Every setting with its type, default, limits and reload behaviour is in the
+[configuration reference](configuration-reference.md), which is generated from
+the code.
+
+A setting that does not exist (a misspelled one, for example) has no effect. The
+proxy names every such setting with its line in one warning at startup and on
+each reload: `settings that do not exist are ignored: server.prot (line 3)`. A
+name that does not look like a setting, because it holds a digit for example, is
+shown as its length only. Inside `stream_loop_detection` an unknown setting is an
+error. An embedding program can
+[refuse all of them](#embedding-the-schema-and-strict-settings).
+
 ## Server
 
 ```yaml
@@ -15,7 +27,7 @@ server:
   tls:
     cert: ""                     # path to TLS certificate
     key:  ""                     # path to TLS private key
-  # min_tls_version: "1.3"       # "1.3" (default) or "1.2"; floor for inbound + outbound TLS
+  # min_tls_version: "1.3"       # "1.3" (default) or "1.2"; enforced by the hardened build only
   transport:
     max_idle_conns: 100          # total idle connections across all backends (default: 100)
     max_idle_conns_per_host: 20  # idle connections per backend (default: 20)
@@ -24,7 +36,7 @@ server:
 
 - **`port`** — TCP port of the gateway. Default: 4000, used when the key is absent or has no value (`port:`, `port: ~`, or an unquoted `${VAR}` that is unset or empty; a quoted `"${VAR}"` that is unset is an empty string, which is a parse error). An explicit `0` binds a free port the kernel picks; the proxy logs the bound address (`listening on 0.0.0.0:41234 ...`). Meant for tests and supervisors that read the log; a deployment behind a Service or a firewall keeps a fixed port.
 - **`passthrough_unrouted`** — when `false` (default), requests for unknown model names are rejected with a 404 that lists available virtual models. When `true`, unknown models are forwarded to the default backend as-is (see `default:` on backends below).
-- **`min_tls_version`** — minimum TLS version for both inbound (client→proxy) and outbound (proxy→backend) connections. `"1.3"` (default) or `"1.2"`. In the inspect build this tightens Go's defaults when set; in the [hardened build](security.md#hardened-build) it is the enforced floor. Lower to `"1.2"` only for clients/backends that can't yet negotiate 1.3 — never below. `http://` backends are unaffected (no TLS handshake).
+- **`min_tls_version`** — minimum TLS version for both inbound (client→proxy) and outbound (proxy→backend) connections. `"1.3"` (default) or `"1.2"`. Only the [hardened build](security.md#hardened-build) enforces it. In the default build it has no effect: Go's own minimum (TLS 1.2) applies. Lower to `"1.2"` only for clients/backends that can't yet negotiate 1.3 — never below. `http://` backends are unaffected (no TLS handshake).
 - **`max_response_body_mb`** — the most one upstream response may carry, in MiB of decoded bytes (after a `gzip` or `deflate` body is decoded). Over it, a non-streamed response (or one whose `Content-Length` is over it) is a `502`, and a stream is cut off at the cap. Default 256; `0` means the default; otherwise 1 to 4096.
 - **`max_response_line_mb`** — the longest line of a streamed response (an SSE line or an Ollama NDJSON object), in MiB. A longer line cuts the stream off. Default 16, or the body cap when that is smaller; `0` means the default; otherwise 1 to `max_response_body_mb`. How both defaults were chosen, and what the client sees: [response size caps](security.md#response-size-caps).
 - **`allow_plaintext`** (not shown) — permits starting without `server.tls` on a trusted network. Ignored by the hardened build, which always requires TLS.
@@ -271,7 +283,6 @@ routes:
   - virtual_model: my-fast
     backend: my-vllm
     real_model: "Qwen/Qwen3.5-9B"
-    context_length: 131072        # reported to clients; 0 = pass through
     defaults:
       temperature: 0.7
       max_tokens: 4096
@@ -501,14 +512,8 @@ Alive probes are configured per-group (see below) and are disabled by default.
 ```yaml
 load_balancing:
   metrics:
-    startup_retries: 3
-    startup_backoff_seconds: 5
     retry_interval_seconds: 120
     scrape_timeout_seconds: 3
-  flow_tracking:
-    window_mode: multiplier  # multiplier | fixed
-    window_multiplier: 2.0
-    window_fixed_seconds: 300
   recovery:
     retry_delay_seconds: 30
     ramp_up_seconds: 60
@@ -538,9 +543,8 @@ groups:
       path: /metrics
       stale_threshold_seconds: 30
     monitoring:                    # per-group override of global load_balancing
-      flow_tracking:
-        window_mode: fixed
-        window_fixed_seconds: 600
+      recovery:
+        retry_delay_seconds: 60
 ```
 
 ### Strategies
@@ -652,7 +656,6 @@ groups:
       alive:
         enabled: true                  # disabled by default
         interval_seconds: 60
-        unhealthy_after: 3
         probes:
           - type: lightweight_chat
             timeout_seconds: 5
@@ -670,8 +673,6 @@ This mode is suitable for backends that don't expose `/health` or `/models`, or 
 ```yaml
 load_balancing:                        # global defaults (alive is per-group)
   metrics:
-    startup_retries: 3
-    startup_backoff_seconds: 5
     retry_interval_seconds: 120
     scrape_timeout_seconds: 3
   recovery:
@@ -690,7 +691,6 @@ groups:
       alive:
         enabled: true                  # disabled by default
         interval_seconds: 60
-        unhealthy_after: 3
         probes:
           - type: lightweight_chat     # POST /v1/chat/completions, max_tokens=1
             timeout_seconds: 5
@@ -946,16 +946,7 @@ Each endpoint forwards requests in the client's format — no protocol translati
 
 `SIGHUP` re-reads the config file and applies it as a whole, or not at all. Requests already routed finish on the config they started with; a request reaching routing after the swap uses the new one.
 
-**Restart-only fields.** These are read once at startup, so a reload cannot apply them:
-
-| Field | Why |
-|---|---|
-| `server.host`, `server.port` | the gateway listener is bound once |
-| `server.tls.cert`, `server.tls.key` | the certificate is loaded once, when the listener starts |
-| `server.min_tls_version` | the inbound listener's floor and the outbound transport's floor are built once |
-| `server.transport.*` | the outbound connection pool is built once |
-| `telemetry.prometheus.*` (`enabled`, `host`, `port`, `path`, `allow_plaintext`, `tls.cert`, `tls.key`) | the metrics listener is started once |
-| `journal.enabled`, `journal.otlp_endpoint` | the journal exporter is constructed once |
+**Restart-only fields.** The listeners, their certificates, the outbound connection pool and TLS floor, and the journal exporter are built once at startup, so a reload cannot apply a change to their settings. They are listed in [settings that need a restart](configuration-reference.md#settings-that-need-a-restart).
 
 A config file that changes any of them is **refused as a whole**: the proxy logs `config reload rejected: config changes fields a reload cannot apply (restart to change them): <fields>` and keeps running the previous config, including its routes and backends. Values are compared after defaults, so spelling out a default (`port: 4000`) is not a change, while `port: 0` (an ephemeral port) differs from the default and from any fixed port. Restart the process to apply such a change. The comparison is always against the config the process started with, so no sequence of reloads can move a startup-only field.
 
@@ -965,11 +956,21 @@ Per-backend `max_concurrency` limits belong to the config that set them: a reque
 
 `server.log_level` (or `LOG_LEVEL`) sets the process-wide level on each reload, and each request is also capped at the level of the config it was routed with: the lower of the two applies. A request routed with a config at level 0 never logs its headers or body, even if a later reload raised the level while it was running.
 
+### Embedding: the schema and strict settings
+
+`hikyaku.ConfigSchema()` returns the description of every setting of this build, from which the [configuration reference](configuration-reference.md) is made: per setting its path, type, description, default, limits, allowed values, whether it is required, a secret or a reference to something else in the config, and whether a reload applies it. It marshals to JSON, for a program that shows a form or checks an edit. Three points for such a program:
+
+- `Enforced` says whether the loader refuses a value outside `Values`, `Min`, `Max` or `Ref`. Where it is false, the setting's description says what such a value does.
+- `Rules` holds the rules between settings as text, each with the settings it is about. Only `ParseConfig` (and `ValidateListenPolicy`, for the listeners) checks them: a value the schema allows can still be refused.
+- `Version` changes when anything in the schema does. `Hardened` names the build, and `Setting.Hardened` says what differs there.
+
+`hikyaku.LoadConfig`, `ParseConfig` and `ParseConfigWithLookup` take `hikyaku.WithStrictSettings()`: a config with a setting that does not exist is then refused with a `*hikyaku.UnknownSettingsError`, whose `Settings` lists the path and line of each one. Without it the config loads, and `Config.UnknownSettings()` returns the same list. Log the error through `hikyaku.SafeErr`: a misplaced secret could be one of the names.
+
 ### Embedding: checked reloads and generation admission
 
 An embedding program reads config YAML it holds in memory with `hikyaku.ParseConfig(raw)`, which runs exactly the load pipeline (`${VAR}` expansion from the process environment, defaults, validation). `hikyaku.ParseConfigWithLookup(raw, lookup)` is the same pipeline with each `${NAME}` resolved by `lookup(NAME)` instead of the process environment, which it never reads: an embedder that validates YAML for a router whose environment is not its own passes that environment as `lookup`. Expansion is a single pass (a looked-up value is not expanded again), a name `lookup` returns `""` for expands to `""` as an unset variable does, and a nil `lookup` is an error. `ParseConfigWithLookup(raw, os.Getenv)` returns the same config as `ParseConfig(raw)`; `ParseConfig` and `LoadConfig` always use the process environment.
 
-An embedding program applies a config with `Server.ApplyConfig(cfg, opts...)`, which runs exactly the SIGHUP checks: a restart-only change is refused with a `*hikyaku.NonReloadableError` whose `Fields` lists the YAML paths above (`hikyaku.NonReloadableFields()` returns the whole list, `hikyaku.NonReloadableChanges(live, next)` the fields `next` would change, so an editor can say "restart required" before applying; pass `Server.Config()` or the config given to `New` as `live`, which agree on these fields), and the listen policy is enforced with the embedder's options. A refused config changes nothing. `Server.Reload` is deprecated: it refuses (and logs) a restart-only change the same way, but skips the listen policy.
+An embedding program applies a config with `Server.ApplyConfig(cfg, opts...)`, which runs exactly the SIGHUP checks: a restart-only change is refused with a `*hikyaku.NonReloadableError` whose `Fields` lists the YAML paths of the [settings that need a restart](configuration-reference.md#settings-that-need-a-restart) (`hikyaku.NonReloadableFields()` returns the whole list, `hikyaku.NonReloadableChanges(live, next)` the fields `next` would change, so an editor can say "restart required" before applying; pass `Server.Config()` or the config given to `New` as `live`, which agree on these fields), and the listen policy is enforced with the embedder's options. A refused config changes nothing. `Server.Reload` is deprecated: it refuses (and logs) a restart-only change the same way, but skips the listen policy.
 
 A `TransportFactory` is called once, in `New`, with generation 1's config; core never passes it a later one. Any field the factory reads is therefore restart-only in effect, and `ApplyConfig` cannot refuse a change to it because core does not know which fields a factory reads. An embedder that wants such a field to reload reconfigures its transport in place on each apply.
 

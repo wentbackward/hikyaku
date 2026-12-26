@@ -225,9 +225,7 @@ func (d StreamLoopDetection) validate() error {
 }
 
 func (c StreamLoopChannel) validate() error {
-	switch c.Mode {
-	case StreamLoopAbort, StreamLoopShadow, StreamLoopOff:
-	default:
+	if !slices.Contains(loopModes, c.Mode) {
 		return errorf("mode must be abort, shadow or off, got %q", c.Mode)
 	}
 	if c.WindowChars < 1 || c.WindowChars > MaxStreamLoopWindowChars {
@@ -253,9 +251,9 @@ func (c StreamLoopChannel) validate() error {
 
 // ── Strict decoding ──────────────────────────────────────────────────────────
 //
-// The rest of the config tolerates unknown keys. This block does not: a typo
-// in a safety control ("treshold", "enable") would otherwise silently leave
-// the defaults in force.
+// Outside strict mode the rest of the config tolerates unknown keys with a
+// warning. This block never does: a typo in a safety control ("treshold",
+// "enable") would leave the defaults in force.
 
 func (s *StreamLoopDetectionConfig) UnmarshalYAML(n *yaml.Node) error {
 	if err := allowKeys(n, "defenders.stream_loop_detection", "enabled", "channels", "samples"); err != nil {

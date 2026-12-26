@@ -1,4 +1,4 @@
-.PHONY: build build-hardened test test-short lint lint-hardened vet check check-hardened run docker-build install-hooks
+.PHONY: build build-hardened test test-short lint lint-hardened vet docs check check-hardened run docker-build install-hooks
 
 VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo dev)
 LDFLAGS = -ldflags '-X main.Version=$(VERSION)'
@@ -50,6 +50,11 @@ lint-hardened:
 
 vet:
 	go vet ./...
+
+# Write docs/configuration-reference.md from the config schema. The test suite
+# fails while the file is out of date.
+docs:
+	go test ./internal/config -run TestSchema_ReferenceDocIsCurrent -count=1 -args -update
 
 # Run everything CI runs, in order.
 check: lint test build

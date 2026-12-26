@@ -18,7 +18,10 @@
 //     fence on the config generation a request is served by, for an embedder
 //     that binds the applied config into its attested identity; with
 //     Server.ApplyConfig refusing (NonReloadableError) any config it could
-//     only apply in part.
+//     only apply in part;
+//   - ConfigSchema and WithStrictSettings — a description of every setting, to
+//     build forms and checks from, and the refusal of settings that do not
+//     exist.
 //
 // Everything here is a thin alias or pass-through to internal packages; the
 // behavior is identical to running cmd/hikyaku.
@@ -94,6 +97,45 @@ type (
 	// NonReloadableError is Server.ApplyConfig's refusal of a config that
 	// changes fields only a restart applies; Fields lists their YAML paths.
 	NonReloadableError = config.NonReloadableError
+	// Schema describes every setting of the configuration, and the rules
+	// between settings (see ConfigSchema).
+	Schema = config.Schema
+	// Setting describes one setting; its path, for a setting outside lists
+	// and maps, is the one NonReloadableFields uses.
+	Setting = config.Setting
+	// SettingType is the YAML type of a setting's value.
+	SettingType = config.SettingType
+	// SettingRule is a condition between settings that the proxy enforces.
+	SettingRule = config.Rule
+	// ConfigOption customizes LoadConfig, ParseConfig and
+	// ParseConfigWithLookup (see WithStrictSettings).
+	ConfigOption = config.ParseOption
+	// UnknownSetting is a key of a document that is no setting: its path and
+	// its line. Config.UnknownSettings lists those that were ignored.
+	UnknownSetting = config.UnknownSetting
+	// UnknownSettingsError is the refusal of a document by WithStrictSettings.
+	UnknownSettingsError = config.UnknownSettingsError
+)
+
+// Setting.Type and Setting.Items values.
+const (
+	SettingObject  = config.TypeObject
+	SettingList    = config.TypeList
+	SettingMap     = config.TypeMap
+	SettingString  = config.TypeString
+	SettingInteger = config.TypeInteger
+	SettingNumber  = config.TypeNumber
+	SettingBoolean = config.TypeBoolean
+	SettingAny     = config.TypeAny
+)
+
+// Setting.Ref values: what a setting's value refers to.
+const (
+	RefBackend = config.RefBackend // the id of a backend
+	RefGroup   = config.RefGroup   // the name of a group
+	RefRoute   = config.RefRoute   // a virtual_model or alias
+	RefFile    = config.RefFile    // a file on the proxy's machine
+	RefFolder  = config.RefFolder  // a folder on the proxy's machine
 )
 
 // UsageEvent.EndReason values. A streamed response's Status is 200 however it
@@ -204,9 +246,27 @@ func NonReloadableChanges(live, next *Config) []string {
 	return config.NonReloadableChanges(live, next)
 }
 
+// ConfigSchema describes every setting that this build accepts: its type,
+// default, limits, allowed values and meaning, whether a reload applies it,
+// whether it is secret and what it refers to. It is generated from the code
+// that loads the configuration and can be sent as JSON. Conditions between
+// settings are listed as rules; ParseConfig and ValidateListenPolicy have the
+// last word on them. The caller owns the result.
+func ConfigSchema() Schema {
+	return config.CurrentSchema()
+}
+
+// WithStrictSettings makes the loader refuse a document with settings the
+// proxy does not know, at any depth, with an UnknownSettingsError that names
+// each by its path and line. Without it they are ignored; the proxy logs one
+// warning about them on start and on every reload.
+func WithStrictSettings() ConfigOption {
+	return config.Strict()
+}
+
 // LoadConfig reads and validates a config.yaml.
-func LoadConfig(path string) (*Config, error) {
-	return config.Load(path)
+func LoadConfig(path string, opts ...ConfigOption) (*Config, error) {
+	return config.Load(path, opts...)
 }
 
 // ParseConfig validates config YAML held in memory with exactly LoadConfig's
@@ -226,8 +286,8 @@ func LoadConfig(path string) (*Config, error) {
 // config as the next Generation with one atomic swap, the checks and the swap
 // serialized under one lock; a rejected config leaves the live one untouched.
 // Call ApplyLogLevel afterwards, as after a SIGHUP.
-func ParseConfig(raw []byte) (*Config, error) {
-	return config.Parse(raw)
+func ParseConfig(raw []byte, opts ...ConfigOption) (*Config, error) {
+	return config.Parse(raw, opts...)
 }
 
 // ParseConfigWithLookup is ParseConfig with ${NAME} resolved by lookup instead
@@ -239,8 +299,8 @@ func ParseConfig(raw []byte) (*Config, error) {
 // it to validate YAML against the variables the router that will load it sees,
 // when those are not the embedder's own environment. A nil lookup is an error.
 // ParseConfig and LoadConfig keep reading the process environment.
-func ParseConfigWithLookup(raw []byte, lookup func(name string) string) (*Config, error) {
-	return config.ParseWithLookup(raw, lookup)
+func ParseConfigWithLookup(raw []byte, lookup func(name string) string, opts ...ConfigOption) (*Config, error) {
+	return config.ParseWithLookup(raw, lookup, opts...)
 }
 
 // InitTelemetry initializes metrics and returns the handle plus the metrics

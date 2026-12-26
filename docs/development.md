@@ -65,24 +65,16 @@ The Dockerfile uses a two-stage build: Go builder on `golang:1.25-alpine`, then 
 
 Multi-arch images (linux/amd64, linux/arm64) are built automatically by the release workflow on tag push.
 
+## Adding a setting
+
+1. Add the field to its struct in `internal/config`, and its default to `applyDefaults`.
+2. Describe it in `settingInfo` (`internal/config/schema_settings.go`): one entry per field, with its limits, allowed values, and whether it is a secret or a reference. Tests fail for a field without a description, and where an entry disagrees with the loader.
+3. If it is read once at startup, add it to `nonReloadable` in `internal/config/reload.go`.
+4. Run `make docs`, which writes the [configuration reference](configuration-reference.md). The test suite fails while that file is out of date.
+
 ## SIGHUP reload — what applies, what doesn't
 
-`docker kill --signal=HUP hikyaku` re-reads `config.yaml` and atomically swaps in the new state. Good for iterating on routes and backends without disturbing in-flight requests. Several pieces are initialised once at startup; a config that changes one of them is **refused as a whole** (logged as `config reload rejected`, the old config keeps running):
-
-| Config change | Reloads via SIGHUP? |
-|---|---|
-| `routes.*` — virtual models, real models, backends, defaults, clamp, auto-route | ✅ |
-| `backends.*` — URL, api_key, auth_type, forward_caller_authorization, timeout, max_concurrency, default flag | ✅ |
-| `server.log_level` / `LOG_LEVEL` | ✅ |
-| `server.passthrough_unrouted` | ✅ |
-| `server.allow_plaintext` | ✅ *policy check only* — accepted or rejected; the listener itself is not rebuilt |
-| `sig_message_capture.*` | ✅ (feature is rebuilt, arm state reset) |
-| `server.host` / `server.port` / `server.tls.*` / `server.transport.*` | ❌ Refused — restart |
-| `server.min_tls_version` | ❌ Refused — restart: the outbound transport (live traffic and health probes) is built once at startup |
-| `telemetry.prometheus.*` (host, port, path, TLS, allow_plaintext) | ❌ Refused — restart |
-| `journal.enabled` / `journal.otlp_endpoint` | ❌ Refused — restart |
-
-The authoritative list is [Reloading the config](configuration.md#reloading-the-config).
+`docker kill --signal=HUP hikyaku` re-reads `config.yaml` and atomically swaps in the new state. Good for iterating on routes and backends without disturbing in-flight requests. Several pieces are initialised once at startup; a config that changes one of them is **refused as a whole** (logged as `config reload rejected`, the old config keeps running). Which ones is in [settings that need a restart](configuration-reference.md#settings-that-need-a-restart); what a reload does with the others is in [Reloading the config](configuration.md#reloading-the-config).
 
 When in doubt, check `docker logs hikyaku 2>&1 | grep -A20 "SIGHUP received"` — the `[reload]` block prints the full route table the proxy now knows about. If your change doesn't appear there, the container didn't see it (most common cause: file-level bind mount + atomic-save editor; see the Quick start in the README).
 

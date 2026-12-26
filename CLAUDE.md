@@ -43,6 +43,10 @@ When adding new code that touches any of those three feature areas, split across
 
 Tests of inspect-only features are split the same way: the default-build assertions go in a `*_debug_test.go` file (`//go:build !hardened`) and a `*_hardened_test.go` counterpart asserts the feature is absent (see `internal/logger/logger_*_test.go`, `internal/journal/analyze_*_test.go`). Never leave a test that fails under `-tags hardened`, and never drop a package from the hardened suite.
 
+## Config settings
+
+A new or changed setting needs its entry in `settingInfo` (`internal/config/schema_settings.go`), then `make docs`. Steps: `docs/development.md#adding-a-setting`. Never edit `docs/configuration-reference.md` by hand.
+
 ## Protocol rule
 
 The proxy does NOT translate between protocols. Three lanes, each isolated:

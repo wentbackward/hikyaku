@@ -282,17 +282,18 @@ type Config struct {
 	routeByModel map[string]*Route
 	deprecations []string // notices for deprecated keys found at load
 	warnings     []string // notices for settings that load but have no effect
+	unknown      []UnknownSetting
 }
 
 // ── Loader ────────────────────────────────────────────────────────────────────
 
 // Load reads path and parses it with Parse; errors name the file.
-func Load(path string) (*Config, error) {
+func Load(path string, opts ...ParseOption) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, errorf("read %s: %w", logSafe(path), err)
 	}
-	return parse(raw, path, os.Getenv)
+	return parse(raw, path, os.Getenv, opts)
 }
 
 // Parse runs Load's whole pipeline on YAML bytes that did not come from a
@@ -300,9 +301,10 @@ func Load(path string) (*Config, error) {
 // expansion, defaults, validation and indexing. It is the seam for embedders
 // that receive a config over an API (the pro layer's config editor) and must
 // validate it exactly as a SIGHUP reload of the same bytes would. An empty
-// document is ErrEmptyDocument, as with Load.
-func Parse(raw []byte) (*Config, error) {
-	return parse(raw, "config", os.Getenv)
+// document is ErrEmptyDocument, as with Load. A setting that the proxy does not
+// know is ignored with a warning (Config.Warnings), or refused with Strict.
+func Parse(raw []byte, opts ...ParseOption) (*Config, error) {
+	return parse(raw, "config", os.Getenv, opts)
 }
 
 // ParseWithLookup is Parse with ${NAME} resolved by lookup instead of the
@@ -312,19 +314,30 @@ func Parse(raw []byte) (*Config, error) {
 // It lets an embedder validate YAML against the variables its process will
 // actually see (a staged environment, say) rather than its own. A nil lookup
 // is ErrNilLookup.
-func ParseWithLookup(raw []byte, lookup func(name string) string) (*Config, error) {
+func ParseWithLookup(raw []byte, lookup func(name string) string, opts ...ParseOption) (*Config, error) {
 	if lookup == nil {
 		return nil, ErrNilLookup
 	}
-	return parse(raw, "config", lookup)
+	return parse(raw, "config", lookup, opts)
 }
 
 // parse is Load, Parse and ParseWithLookup: source names the input in parse
 // errors (the file path for Load, "config" for bytes); lookup resolves
 // ${NAME} (os.Getenv for Load and Parse).
-func parse(raw []byte, source string, lookup func(string) string) (*Config, error) {
+func parse(raw []byte, source string, lookup func(string) string, opts []ParseOption) (*Config, error) {
+	var o parseOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	// Expand ${NAME} before parsing
 	expanded := expandVars(string(raw), lookup)
+
+	// On the document as written: what follows moves lines.
+	unknown := findUnknownSettings(expanded)
+	if unknown != nil && o.strict {
+		return nil, unknown
+	}
 
 	// Normalize map-formatted backends/routes to list format.
 	// Allows: backends: {foo: {type: openai, ...}}  →  backends: [{id: foo, type: openai, ...}]
@@ -358,6 +371,10 @@ func parse(raw []byte, source string, lookup func(string) string) (*Config, erro
 
 	if err := validate(&cfg); err != nil {
 		return nil, err
+	}
+	if unknown != nil {
+		cfg.unknown = unknown.Settings
+		cfg.warnings = append(cfg.warnings, "settings that do not exist are ignored: "+unknown.log)
 	}
 	deprecateLoopDetection(&cfg)
 	warnIgnoredAcceptEncoding(&cfg)
@@ -608,10 +625,8 @@ func applyDefaults(cfg *Config, set explicitPorts) {
 }
 
 func validate(cfg *Config) error {
-	switch cfg.Server.MinTLSVersion {
-	case "", "1.2", "1.3":
-		// ok; "" means default (1.3) at use site
-	default:
+	// "" means the default (1.3) at the use site.
+	if v := cfg.Server.MinTLSVersion; v != "" && !slices.Contains(minTLSVersions, v) {
 		return errorf("server.min_tls_version must be \"1.2\" or \"1.3\", got %q", cfg.Server.MinTLSVersion)
 	}
 	if err := validateResponseLimits(&cfg.Server); err != nil {
@@ -651,13 +666,11 @@ func validateBackends(backends []Backend) (map[string]bool, error) {
 		if b.BaseURL == "" {
 			return nil, errorf("backend %q: base_url required", logSafe(b.ID))
 		}
-		if b.Type != "openai" && b.Type != "anthropic" && b.Type != "ollama" {
+		if !slices.Contains(backendTypes, b.Type) {
 			return nil, errorf("backend %q: type must be openai, anthropic, or ollama, got %q", logSafe(b.ID), b.Type)
 		}
-		switch b.URLJoin {
-		case "", "openai", "rfc3986":
-			// ok; "" means default (openai) at use site
-		default:
+		// "" means the default (openai) at the use site.
+		if b.URLJoin != "" && !slices.Contains(urlJoins, b.URLJoin) {
 			return nil, errorf("backend %q: url_join must be openai or rfc3986, got %q", logSafe(b.ID), b.URLJoin)
 		}
 		if b.Default {
