@@ -60,7 +60,7 @@ func main() {
 		var err error
 		j, err = journal.New(cfg.Journal.OTLPEndpoint)
 		if err != nil {
-			log.Fatalf("journal: %v", err)
+			log.Fatalf("journal: %s", logger.SafeErr(err))
 		}
 		log.Println("[hikyaku] journal enabled")
 	}

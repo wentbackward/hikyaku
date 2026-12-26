@@ -3,6 +3,7 @@ package journal
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/stdout/stdoutlog"
@@ -15,6 +16,18 @@ type Journal struct {
 	logger   otellog.Logger
 	provider *sdklog.LoggerProvider
 }
+
+// errEndpoint does not quote the endpoint, which may hold a password.
+var errEndpoint error = endpointError{}
+
+type endpointError struct{}
+
+func (endpointError) Error() string {
+	return "journal.otlp_endpoint must be host:port, without a scheme, user or path"
+}
+
+// SafeError is Error: a fixed text.
+func (e endpointError) SafeError() string { return e.Error() }
 
 // New creates a Journal backed by OTel log exporters.
 // It always exports to stdout. If otlpEndpoint is non-empty, it also
@@ -30,6 +43,9 @@ func New(otlpEndpoint string) (*Journal, error) {
 	}
 
 	if otlpEndpoint != "" {
+		if u, err := url.Parse("http://" + otlpEndpoint); err != nil || u.Host != otlpEndpoint {
+			return nil, errEndpoint
+		}
 		otlpExp, err := otlploghttp.New(context.Background(),
 			otlploghttp.WithEndpoint(otlpEndpoint),
 			otlploghttp.WithInsecure(),
