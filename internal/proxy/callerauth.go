@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -117,17 +116,9 @@ func withProxyKeyUsed(r *http.Request) *http.Request {
 }
 
 // refuseWithoutLogin answers a request that cannot be sent to a backend with
-// forward_caller_authorization, in the form of an Anthropic API error, which
-// is what the client of such a backend understands.
-func refuseWithoutLogin(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
+// forward_caller_authorization.
+func refuseWithoutLogin(w http.ResponseWriter, protocol string) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="hikyaku"`)
-	w.WriteHeader(http.StatusUnauthorized)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"type": "error",
-		"error": map[string]string{
-			"type":    "authentication_error",
-			"message": "this model needs your own provider login: send exactly one Authorization: Bearer header",
-		},
-	})
+	protocolError(w, protocol, "proxy_error",
+		"this model needs your own provider login: send exactly one Authorization: Bearer header", http.StatusUnauthorized)
 }

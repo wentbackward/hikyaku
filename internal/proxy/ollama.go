@@ -87,19 +87,19 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if backend == nil {
-		jsonError(w, "no ollama backend configured", http.StatusServiceUnavailable)
+		refuse(w, r, "no ollama backend configured", http.StatusServiceUnavailable)
 		return
 	}
 
 	base, err := url.Parse(backend.BaseURL)
 	if err != nil {
-		jsonError(w, "invalid backend URL: "+err.Error(), http.StatusInternalServerError)
+		refuse(w, r, "invalid backend URL: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	upURL := base.ResolveReference(&url.URL{Path: "api/tags"}).String()
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upURL, http.NoBody)
 	if err != nil {
-		jsonError(w, "failed to build upstream request: "+err.Error(), http.StatusInternalServerError)
+		refuse(w, r, "failed to build upstream request: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	backend.SetCredential(req.Header)
@@ -113,7 +113,7 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("[proxy] /api/tags upstream error backend=%s: %v", backend.ID, logger.SafeErr(err))
 		st.log.BodyErr("[proxy] /api/tags upstream error detail", err)
-		jsonError(w, "upstream error: "+err.Error(), http.StatusBadGateway)
+		refuse(w, r, "upstream error: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -121,17 +121,17 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 	if _, err := decodeUpstreamBody(resp); err != nil {
 		log.Printf("[proxy] /api/tags upstream error backend=%s: %v", backend.ID, logger.SafeErr(err))
 		st.log.BodyErr("[proxy] /api/tags upstream error detail", err)
-		jsonError(w, err.Error(), http.StatusBadGateway)
+		refuse(w, r, err.Error(), http.StatusBadGateway)
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTagsResponseBytes+1))
 	if err != nil {
-		jsonError(w, "failed to read upstream response: "+err.Error(), http.StatusBadGateway)
+		refuse(w, r, "failed to read upstream response: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	if len(data) > maxTagsResponseBytes {
 		log.Printf("[proxy] /api/tags upstream response over %d bytes backend=%s", maxTagsResponseBytes, backend.ID)
-		jsonError(w, "upstream model list too large", http.StatusBadGateway)
+		refuse(w, r, "upstream model list too large", http.StatusBadGateway)
 		return
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {

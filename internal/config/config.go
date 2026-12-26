@@ -651,10 +651,7 @@ func applyDefaults(cfg *Config, set explicitPorts) {
 			g.Strategy = "sticky_least_loaded"
 		}
 		if g.Affinity.Key == "" {
-			g.Affinity.Key = "first_user_message"
-		}
-		if g.Affinity.MaxContentBytes == 0 {
-			g.Affinity.MaxContentBytes = 2048
+			g.Affinity.Key = "session"
 		}
 		if g.Affinity.TTLSeconds == 0 {
 			g.Affinity.TTLSeconds = 3600

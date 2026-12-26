@@ -150,8 +150,7 @@ backends:
 #   coder-cluster:
 #     strategy: sticky_least_loaded   # default; also: least_loaded, round_robin, single
 #     affinity:
-#       key: canonical_prefix         # hash conversation prefix for cache locality
-#       prefix_bytes: 1024
+#       key: session                  # default; also: first_user_message, header:X-Session-ID, none
 #       ttl_seconds: 3600
 #       max_entries: 10000
 #     overload:

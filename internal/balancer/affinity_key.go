@@ -5,10 +5,27 @@ import (
 	"strings"
 )
 
+// Headers in which Claude Code names the session a request belongs to and, for a
+// subagent, the agent. Each agent has a conversation of its own.
+const (
+	sessionHeader = "X-Claude-Code-Session-Id"
+	agentHeader   = "X-Claude-Code-Agent-Id"
+)
+
+// SessionKey computes a 16-char hex affinity key from the client's own name for
+// the session, or from the first user message if the client sends none.
+func SessionKey(header http.Header, body map[string]interface{}, maxBytes int) string {
+	session := strings.TrimSpace(header.Get(sessionHeader))
+	if session == "" {
+		return FirstUserMessageKey(body, maxBytes)
+	}
+	return hashAffinity([]byte(session + "\x00" + strings.TrimSpace(header.Get(agentHeader))))
+}
+
 // FirstUserMessageKey computes a 16-char hex affinity key from the first
 // user message's content. It walks messages[] skipping system, assistant,
 // and tool roles until it finds the first role: "user", then hashes its
-// content (capped at maxBytes).
+// content, or its first maxBytes if that is not 0.
 //
 // Rationale: the first user message is invariant across all turns of a
 // session (subsequent turns append to the end), making it a stable
@@ -31,7 +48,7 @@ func FirstUserMessageKey(body map[string]interface{}, maxBytes int) string {
 		}
 
 		content := stringifyContent(msg)
-		if len(content) > maxBytes {
+		if maxBytes > 0 && len(content) > maxBytes {
 			content = content[:maxBytes]
 		}
 		return hashAffinity([]byte(content))

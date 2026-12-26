@@ -42,8 +42,20 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 - **`stream` in Ollama's `options` is dropped.** It replaced the caller's own `stream`.
 - **Embeddings are never read as a stream,** also when the caller sends
   `stream: true`.
-- **The error for an unknown model has the format of the caller's API** (Anthropic,
-  OpenAI or Ollama). It had the OpenAI format for all. The status is still 404.
+- **The proxy's own errors have the format of the caller's API** (Anthropic, OpenAI or
+  Ollama), so that its client shows the message: unknown model, missing
+  `server.api_key`, invalid JSON, a request that is too large, no backend, a failed
+  backend and so on. They had the OpenAI format for all. The statuses are the same,
+  and so is the OpenAI format. A program that reads `error.type` `proxy_error` on
+  `/v1/messages` or `/api/*` has to read the status instead.
+- **`inject_minimal_response` answers in the format of the caller's API,** as a stream
+  if one was asked for, and names the model.
+- **Sessions of Claude Code are told apart in a group.** The new default
+  `affinity.key: session` uses the session ID it sends. Other clients are told apart
+  by their whole first message, not by its first 2048 bytes, which for coding clients
+  are often the same in every session. So sessions that shared one backend can now
+  spread over the group. `affinity: {key: first_user_message, max_content_bytes: 2048}`
+  gives the old behaviour.
 - **`drop_empty_content` lets tool use pass.** With it on, an OpenAI or Ollama
   assistant message with `tool_calls` and no text was refused, and so was a `tool`
   message without output. Now they are sent on. If your provider rejects them, the

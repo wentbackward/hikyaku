@@ -104,8 +104,8 @@ routes:
       #   round_robin         — simple distribution, no affinity (cache-cold)
       #   single              — single backend (existing behavior)
     affinity:
-      key: first_user_message    # first_user_message | header:NAME | none
-      max_content_bytes: 2048    # safety cap on hashed content
+      key: session               # session | first_user_message | header:NAME | none
+      max_content_bytes: 0       # limit on hashed content; 0 = the whole message
       ttl_seconds: 3600          # evict idle entries after this
       max_entries: 10000         # LRU cap
     overload:                    # used by sticky_least_loaded to bail off pin
@@ -229,6 +229,12 @@ type AffinityTable struct {
 
 ## Affinity key computation
 
+For `key: session` (the default), hash the session ID and the agent ID that
+Claude Code sends (`X-Claude-Code-Session-Id`, `X-Claude-Code-Agent-Id`).
+Without a session ID, do the same as for `first_user_message`. Coding clients
+begin every session with the same project text, so the message alone, and above
+all its beginning alone, can put all their sessions on one backend.
+
 For `key: first_user_message`, hash the **first user message's content**
 with xxhash64. Skip the system message and any subsequent turns.
 
@@ -239,8 +245,8 @@ func affinityKey(req Request) string {
             continue   // skip system / prior assistant / tool turns
         }
         content := stringifyContent(m.Content)
-        if len(content) > cfg.MaxContentBytes {
-            content = content[:cfg.MaxContentBytes]   // safety cap, e.g. 2048
+        if cfg.MaxContentBytes > 0 && len(content) > cfg.MaxContentBytes {
+            content = content[:cfg.MaxContentBytes]
         }
         h := xxhash.Sum64String(content)
         return strconv.FormatUint(h, 16)  // 16-char hex key
@@ -300,7 +306,7 @@ instead.
 
 ### `key: header:NAME`
 
-If a client cooperates by sending a stable session ID header, prefer it:
+If another client sends a stable session ID in a header, prefer it:
 
 ```yaml
 affinity:
@@ -308,7 +314,7 @@ affinity:
 ```
 
 Look up `req.Headers["X-Session-Id"]`, lowercase trim, use as the affinity
-key directly. Falls through to `first_user_message` if the header is absent.
+key directly. A request without the header has no affinity.
 
 ### `key: none`
 
@@ -563,7 +569,8 @@ full system prompt + tool definitions with no actual user query attached
 - `refuse_400` — return HTTP 400 with body explaining "no user content".
   Cheapest; client should retry with content.
 - `inject_minimal_response` — return an empty assistant message via the
-  proxy without hitting the backend. Client sees a 200 OK with no
+  proxy without hitting the backend, in the form of the caller's API and as a
+  stream if one was asked for. Client sees a 200 OK with no
   generated tokens; backend is never bothered. Useful when the client
   can't be modified to handle 400s gracefully.
 
@@ -715,8 +722,7 @@ routes:
       - url: http://192.168.1.247:3042
     strategy: sticky_least_loaded
     affinity:
-      key: first_user_message
-      max_content_bytes: 2048
+      key: session
       ttl_seconds: 3600
       max_entries: 10000
     overload:

@@ -13,8 +13,8 @@ type GroupConfig struct {
 
 // AffinityConfig controls prefix-cache affinity within a group.
 type AffinityConfig struct {
-	Key             string `yaml:"key"`               // first_user_message | header:NAME | none
-	MaxContentBytes int    `yaml:"max_content_bytes"` // default: 2048
+	Key             string `yaml:"key"`               // session (default) | first_user_message | header:NAME | none
+	MaxContentBytes int    `yaml:"max_content_bytes"` // default: 0, the whole message
 	TTLSeconds      int    `yaml:"ttl_seconds"`       // default: 3600
 	MaxEntries      int    `yaml:"max_entries"`       // default: 10000
 }

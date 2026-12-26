@@ -217,7 +217,7 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, rid string, st *r
 	}
 	log.Printf("[proxy] [%s] %s %s not admitted (generation %d): %s", rid, r.Method, r.URL.Path, st.id, logger.SafeErr(err))
 	st.log.BodyErr("["+rid+"] not admitted, detail", err)
-	jsonError(w, "request not admitted", status)
+	refuse(w, r, "request not admitted", status)
 	return false
 }
 
@@ -957,7 +957,7 @@ func (s *Server) bearerAuth(next http.HandlerFunc) http.HandlerFunc {
 		got := []byte(r.Header.Get("Authorization"))
 		if subtle.ConstantTimeCompare(got, expected) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="hikyaku"`)
-			jsonError(w, "unauthorized", http.StatusUnauthorized)
+			refuse(w, r, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		next(w, withProxyKeyUsed(r))
@@ -1065,16 +1065,16 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			jsonError(w, fmt.Sprintf("request body exceeds max_request_body_mb limit (%d MB)", maxMB), http.StatusRequestEntityTooLarge)
+			refuse(w, r, fmt.Sprintf("request body exceeds max_request_body_mb limit (%d MB)", maxMB), http.StatusRequestEntityTooLarge)
 			return
 		}
-		jsonError(w, "failed to read request body", http.StatusBadRequest)
+		refuse(w, r, "failed to read request body", http.StatusBadRequest)
 		return
 	}
 
 	var body map[string]interface{}
 	if err := json.Unmarshal(rawBody, &body); err != nil || body == nil {
-		jsonError(w, "invalid JSON body", http.StatusBadRequest)
+		refuse(w, r, "invalid JSON body", http.StatusBadRequest)
 		return
 	}
 
@@ -1152,7 +1152,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 
 		// ── Request defenders (pre-routing) ────────────────────────────────
 		logVirtual, logReal := logModels(cfg, virtualModel, realModel)
-		if s.refuseZeroContent(r.Context(), w, rid, protocol, logVirtual+"→"+logReal, cfg, res.Route, body) {
+		if s.refuseZeroContent(r.Context(), w, rid, protocol, logVirtual+"→"+logReal, cfg, res.Route, body, isStreaming) {
 			return
 		}
 
@@ -1162,7 +1162,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			// refuse rather than dereference nil if that is ever broken.
 			grpCfg := cfg.Groups[res.Group]
 			if bal == nil || grpCfg == nil {
-				jsonError(w, "no healthy backend available", http.StatusServiceUnavailable)
+				refuse(w, r, "no healthy backend available", http.StatusServiceUnavailable)
 				return
 			}
 			// Compute affinity key
@@ -1170,6 +1170,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			switch grpCfg.Affinity.Key {
 			case "none":
 				// no affinity
+			case "session":
+				affKey = balancer.SessionKey(r.Header, body, grpCfg.Affinity.MaxContentBytes)
 			case "first_user_message":
 				affKey = balancer.FirstUserMessageKey(body, grpCfg.Affinity.MaxContentBytes)
 			default:
@@ -1186,12 +1188,12 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 				EstimatedSize: estimateTokens(body),
 			})
 			if selErr != nil {
-				jsonError(w, "no healthy backend available", http.StatusServiceUnavailable)
+				refuse(w, r, "no healthy backend available", http.StatusServiceUnavailable)
 				return
 			}
 			bk, ok := cfg.Backend(selected.ID)
 			if !ok {
-				jsonError(w, "no healthy backend available", http.StatusServiceUnavailable)
+				refuse(w, r, "no healthy backend available", http.StatusServiceUnavailable)
 				return
 			}
 			backend = bk
@@ -1227,7 +1229,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		login, ok := loginFrom(r)
 		if !ok {
 			rlog.Request("[%s] refusing: backend=%s needs exactly one caller Authorization: Bearer", rid, backend.ID)
-			refuseWithoutLogin(w)
+			refuseWithoutLogin(w, protocol)
 			return
 		}
 		held.login = login
@@ -1335,7 +1337,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// ── Re-encode modified body ────────────────────────────────────────────
 	newBody, err := json.Marshal(body)
 	if err != nil {
-		jsonError(w, "failed to encode request", http.StatusInternalServerError)
+		refuse(w, r, "failed to encode request", http.StatusInternalServerError)
 		return
 	}
 	held.buffer(int64(len(newBody)))
@@ -1357,7 +1359,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// ── Build & execute reverse proxy ──────────────────────────────────────
 	targetURL, err := url.Parse(backend.BaseURL)
 	if err != nil {
-		jsonError(w, fmt.Sprintf("invalid backend URL: %s", backend.BaseURL), http.StatusInternalServerError)
+		refuse(w, r, fmt.Sprintf("invalid backend URL: %s", backend.BaseURL), http.StatusInternalServerError)
 		return
 	}
 
@@ -1386,7 +1388,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	release, ok := acquireSemaphore(r.Context(), st, backendID)
 	if !ok {
 		capCtx.finishError(t0, "backend concurrency limit reached")
-		jsonError(w, "backend concurrency limit reached", http.StatusServiceUnavailable)
+		refuse(w, r, "backend concurrency limit reached", http.StatusServiceUnavailable)
 		return
 	}
 	defer release()
@@ -1412,7 +1414,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			log.Printf("[proxy] upstream error backend=%s: %v", backendID, logger.SafeErr(err))
 			rlog.BodyErr("["+rid+"] upstream error detail", err)
 			capCtx.finishError(t0, "upstream error: "+err.Error())
-			jsonError(w, "upstream error: "+err.Error(), http.StatusBadGateway)
+			protocolError(w, protocol, "proxy_error", "upstream error: "+err.Error(), http.StatusBadGateway) // r is the outbound request
 		},
 	}
 
@@ -2559,6 +2561,18 @@ func detectProtocol(r *http.Request) string {
 	return "openai"
 }
 
+// callerProtocol is the API that r is a request of, also for the paths that are
+// not routed by a model.
+func callerProtocol(r *http.Request) string {
+	if p := endpoints[r.URL.Path].protocol; p != "" {
+		return p
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		return "ollama"
+	}
+	return detectProtocol(r)
+}
+
 // extractNonStreamingUsage parses the token counts out of a buffered
 // non-streaming upstream response, records them on the Prometheus counters and
 // returns them for the UsageEvent, with the model the answer names
@@ -2865,8 +2879,18 @@ func protocolError(w http.ResponseWriter, protocol, openAIType, msg string, code
 	case "anthropic":
 		errType := "invalid_request_error"
 		switch {
+		case code == http.StatusUnauthorized:
+			errType = "authentication_error"
+		case code == http.StatusForbidden:
+			errType = "permission_error"
 		case code == http.StatusNotFound:
 			errType = "not_found_error"
+		case code == http.StatusRequestEntityTooLarge:
+			errType = "request_too_large"
+		case code == http.StatusTooManyRequests:
+			errType = "rate_limit_error"
+		case code == http.StatusGatewayTimeout:
+			errType = "timeout_error"
 		case code >= http.StatusInternalServerError:
 			errType = "api_error"
 		}
@@ -2884,10 +2908,8 @@ func protocolError(w http.ResponseWriter, protocol, openAIType, msg string, code
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func jsonError(w http.ResponseWriter, msg string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"error": map[string]string{"message": msg, "type": "proxy_error"},
-	})
+// refuse answers r with an error of the proxy's own, in the form of the
+// caller's API.
+func refuse(w http.ResponseWriter, r *http.Request, msg string, code int) {
+	protocolError(w, callerProtocol(r), "proxy_error", msg, code)
 }

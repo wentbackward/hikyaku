@@ -139,7 +139,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"enabled":                {text: "Turn the check on. A zero_content_detection block without it turns the check off, on a route too."},
 		"min_user_content_chars": {text: "A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does.", min: limit(0)},
 		"min_total_input_tokens": {text: "Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not.", min: limit(0)},
-		"action": {text: "What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off.",
+		"action": {text: "What the caller gets: an error, or an empty answer in the format of the caller's API. Any other value turns the check off.",
 			values: []string{"refuse_400", "inject_minimal_response"}},
 	},
 	reflect.TypeOf(StreamLoopDetectionConfig{}): {
@@ -270,9 +270,9 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"failover_on_status_codes": {text: "Status codes, besides 5xx, after which sessions move to another backend. A caller's own error on their own login (forward_caller_authorization) moves none.", min: limit(100), max: limit(599)},
 	},
 	reflect.TypeOf(AffinityConfig{}): {
-		"key": {text: "What identifies a session: the first user message, the value of a header, or nothing.",
-			values: []string{"first_user_message", "header:<NAME>", "none"}},
-		"max_content_bytes": {text: "Bytes of the first user message that are used.", min: limit(0)},
+		"key": {text: "What identifies a session. session: the session and agent id that Claude Code sends, otherwise the first user message. first_user_message: always that. header:<NAME>: the value of a header. none: nothing.",
+			values: []string{"session", "first_user_message", "header:<NAME>", "none"}},
+		"max_content_bytes": {text: "Bytes of the first user message that are used. 0 is the whole message.", min: limit(0)},
 		"ttl_seconds":       {text: "Seconds after its last request that a session is remembered.", min: limit(0)},
 		"max_entries":       {text: "Most sessions remembered.", min: limit(0)},
 	},

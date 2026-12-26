@@ -115,7 +115,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
 | `min_user_content_chars` | integer | `1` | 0 or more; 0 is unset | yes | A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does. |
 | `min_total_input_tokens` | integer | `2000` | 0 or more; 0 is unset | yes | Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not. |
-| `action` | string | `refuse_400` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
+| `action` | string | `refuse_400` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the format of the caller's API. Any other value turns the check off. |
 
 ## `defenders.stream_loop_detection`
 
@@ -236,7 +236,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
 | `min_user_content_chars` | integer |  | 0 or more | yes | A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does. |
 | `min_total_input_tokens` | integer |  | 0 or more | yes | Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not. |
-| `action` | string |  | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
+| `action` | string |  | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the format of the caller's API. Any other value turns the check off. |
 
 ## `routes[]`
 
@@ -297,7 +297,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
 | `min_user_content_chars` | integer | from `defenders.zero_content_detection.min_user_content_chars` | 0 or more; 0 is unset | yes | A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does. |
 | `min_total_input_tokens` | integer | from `defenders.zero_content_detection.min_total_input_tokens` | 0 or more; 0 is unset | yes | Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not. |
-| `action` | string | from `defenders.zero_content_detection.action` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
+| `action` | string | from `defenders.zero_content_detection.action` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the format of the caller's API. Any other value turns the check off. |
 
 ## `routes[].defenders.stream_loop_detection`
 
@@ -351,8 +351,8 @@ Every setting, generated from the code that loads it. How to use them is in
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
-| `key` | string | `first_user_message` | `first_user_message`, `header:<NAME>`, `none` | yes | What identifies a session: the first user message, the value of a header, or nothing. |
-| `max_content_bytes` | integer | `2048` | 0 or more; 0 is unset | yes | Bytes of the first user message that are used. |
+| `key` | string | `session` | `session`, `first_user_message`, `header:<NAME>`, `none` | yes | What identifies a session. session: the session and agent id that Claude Code sends, otherwise the first user message. first_user_message: always that. header:<NAME>: the value of a header. none: nothing. |
+| `max_content_bytes` | integer | `0` | 0 or more | yes | Bytes of the first user message that are used. 0 is the whole message. |
 | `ttl_seconds` | integer | `3600` | 0 or more; 0 is unset | yes | Seconds after its last request that a session is remembered. |
 | `max_entries` | integer | `10000` | 0 or more; 0 is unset | yes | Most sessions remembered. |
 

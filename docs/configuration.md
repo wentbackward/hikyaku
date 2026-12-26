@@ -611,8 +611,8 @@ groups:
   coder-cluster:
     strategy: sticky_least_loaded  # default; also: least_loaded, round_robin, single
     affinity:
-      key: first_user_message      # default; also: none, header:X-Session-ID
-      max_content_bytes: 2048      # default: 2048
+      key: session                 # default; also: first_user_message, header:X-Session-ID, none
+      max_content_bytes: 0         # default: 0, the whole message
       ttl_seconds: 3600            # default: 3600
       max_entries: 10000           # default: 10000
     overload:
@@ -641,8 +641,9 @@ groups:
 
 ### Affinity keys
 
-- **`first_user_message`** (default) — hashes the content of the first user message to produce a stable key. Stable across all turns of a session because the opening prompt never changes.
-- **`header:NAME`** — uses the value of the named HTTP header as the affinity key. Useful for passing session IDs from the client.
+- **`session`** (default) — takes the session that the client names, otherwise the first user message as below. Claude Code names it in `X-Claude-Code-Session-Id`, and a subagent, which has a conversation of its own, in `X-Claude-Code-Agent-Id`. Only a hash of the two is kept.
+- **`first_user_message`** — always hashes the text of the first user message. It stays the same in all turns of a session, unless the client shortens its history. Two sessions with the same first message share a backend. `max_content_bytes` limits the hash to the beginning of the message; do not set it for clients that begin every session with the same project text.
+- **`header:NAME`** — uses the value of the named HTTP header as the affinity key, for other clients that send a session ID. A request without the header has no affinity.
 - **`none`** — no affinity. Every request is distributed independently.
 
 ### Backend assignment
