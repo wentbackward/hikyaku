@@ -15,6 +15,16 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
   were not counted and stream loop detection did not run. For Ollama it was put
   under `options`, where it has no effect: now such a route really turns streaming
   on or off. The caller gets the form of answer that the route sets.
+- **Tokens are counted by the form of the answer, not of the request.** An answer in
+  the other form than was asked for, such as a stream after `stream: false`, was
+  passed on with no tokens counted. Now a stream is also watched for loops and
+  passed on as it comes, whoever asked for it. `UsageEvent.Streamed` says what the
+  answer was; the request journal's `streaming` is still what the request asked.
+- **A `stream` that is not `true`, `false` or `null` gets a 400.** Values such as
+  `"true"` or `1` were passed on, and a tolerant backend then streamed without
+  having been asked for its token counts. `null` now counts as not given, so the
+  route's `defaults` and the endpoint's own default apply. A `stream` or
+  `stream_options` in other letters (`Stream`) is dropped.
 - **`stream_options` is removed from an OpenAI request without a stream,** where
   OpenAI refuses it. So a route can turn streaming off for clients that send it.
 - **A `model` in a route's `inject`** is now the real model in usage events and

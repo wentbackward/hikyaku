@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/wentbackward/hikyaku/internal/config"
 	"github.com/wentbackward/hikyaku/internal/router"
@@ -26,7 +27,8 @@ var endpoints = map[string]proxyOpts{
 var (
 	// ErrNotRouted: the request's path is none that is routed by a model.
 	ErrNotRouted = errors.New("the path is not routed by a model")
-	// ErrInvalidBody: the request's body is no JSON object.
+	// ErrInvalidBody: the request's body is no JSON object, or its "stream" is
+	// neither a boolean nor null.
 	ErrInvalidBody = errors.New("invalid JSON body")
 	// ErrUnknownModel: no route serves the model, and passthrough_unrouted is off.
 	ErrUnknownModel = errors.New("no route for the model")
@@ -59,8 +61,9 @@ type Decision struct {
 	Backend string
 	// Group is the group whose balancer picks the backend, or "".
 	Group string
-	// Stream says whether the answer is a stream, after what the route's
-	// defaults, clamp and inject do to the caller's "stream".
+	// Stream says whether a stream is asked for, after what the route's
+	// defaults, clamp and inject do to the caller's "stream". The backend can
+	// answer otherwise (UsageEvent.Streamed).
 	Stream bool
 }
 
@@ -133,6 +136,11 @@ func decide(cfg *config.Config, rtr *router.Router, opts proxyOpts, r *http.Requ
 			delete(body, "options")
 		}
 	}
+	if !opts.neverStreams {
+		if err := normalizeStream(body); err != nil {
+			return d, err
+		}
+	}
 
 	res, err := rtr.Resolve(d.Model, body)
 	family := cfg.FamilyRefusing(d.Model)
@@ -163,6 +171,35 @@ func decide(cfg *config.Config, rtr *router.Router, opts proxyOpts, r *http.Requ
 	}
 	d.Stream = !opts.neverStreams && streams(body, res, opts.streamByDefault)
 	return d, nil
+}
+
+// normalizeStream makes the caller's "stream" mean the same to the proxy and to
+// every backend. Some backends take "true" or 1 for true, and would stream
+// without having been asked to report usage, so only a boolean is accepted; null
+// is the same as no value. Some match names without regard to case, so another
+// spelling of the members that decide about usage is dropped.
+func normalizeStream(body map[string]interface{}) error {
+	dropOtherSpellings(body, "stream")
+	dropOtherSpellings(body, "stream_options")
+	if options, ok := body["stream_options"].(map[string]interface{}); ok {
+		dropOtherSpellings(options, "include_usage")
+	}
+	switch body["stream"].(type) {
+	case nil:
+		delete(body, "stream")
+	case bool:
+	default:
+		return fmt.Errorf(`%w: "stream" must be true or false`, ErrInvalidBody)
+	}
+	return nil
+}
+
+func dropOtherSpellings(obj map[string]interface{}, name string) {
+	for k := range obj {
+		if k != name && strings.EqualFold(k, name) {
+			delete(obj, k)
+		}
+	}
 }
 
 // streams reports whether the request that goes to the backend asks for a

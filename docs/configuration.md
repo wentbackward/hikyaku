@@ -470,7 +470,7 @@ routes:
 **`inject` semantics**
 
 - Deep merge: maps merge per-leaf-key with the route's value winning; arrays and scalars replace wholesale.
-- `stream` works too, like in `defaults` and `clamp`: the answer is then read as the stream, or the single object, that the backend was asked for. A `model` replaces the model name that is sent, in usage events and metrics as well.
+- `stream` works too, like in `defaults` and `clamp`: the backend is then asked for a stream or for a single object, whatever the caller sent. A `model` replaces the model name that is sent, in usage events and metrics as well.
 - No type checking — this is the deliberate escape hatch for arbitrary JSON shapes the proxy doesn't model.
 - Runs *after* `defaults` / `clamp` and *before* `translateParams`, so injecting `chat_template_kwargs.preserve_thinking` and using `enable_thinking: true` together yields a single merged kwargs map at the backend.
 - For Ollama backends, injected keys except `stream` and `model` are folded into `body.options` along with the rest of the sampling params.

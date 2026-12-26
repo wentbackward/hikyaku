@@ -239,7 +239,7 @@ func WithGenerationAdmission(f GenerationAdmission) Option {
 // What Generation.Decide answers for a request that core refuses.
 var (
 	ErrNotRouted    = proxy.ErrNotRouted    // the path is none that is routed by a model
-	ErrInvalidBody  = proxy.ErrInvalidBody  // the body is no JSON object
+	ErrInvalidBody  = proxy.ErrInvalidBody  // the body is no JSON object, or its "stream" no boolean
 	ErrUnknownModel = proxy.ErrUnknownModel // no route serves the model
 	ErrNoBackend    = proxy.ErrNoBackend    // there is no backend at all
 )

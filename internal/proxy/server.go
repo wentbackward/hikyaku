@@ -328,9 +328,11 @@ type UsageEvent struct {
 	// (Anthropic usage.server_tool_use.web_search_requests). 0 on the other
 	// lanes.
 	WebSearchRequests int64
-	Streamed          bool
-	Status            int
-	Duration          time.Duration
+	// Streamed says whether the answer came as a stream. That is the provider's
+	// choice: it can differ from what the request asked for (Decision.Stream).
+	Streamed bool
+	Status   int
+	Duration time.Duration
 	// EndReason says how the response ended. Status is the upstream's HTTP
 	// status, which is 200 for every streamed response however it ended, so
 	// an aborted or cut-off stream (whose final usage chunk never arrived and
@@ -1115,6 +1117,10 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			protocolError(w, d.Protocol, "proxy_error", err.Error(), http.StatusServiceUnavailable)
 			return
 		}
+		if errors.Is(err, ErrInvalidBody) {
+			protocolError(w, d.Protocol, "proxy_error", err.Error(), http.StatusBadRequest)
+			return
+		}
 		log.Printf("[proxy] rejected unknown model %s (from=%s ua=%s)",
 			logUnknownModel(modelName), r.RemoteAddr, logUserAgent(r.UserAgent()))
 		msg := fmt.Sprintf("unknown model %q — available models: %v", modelName, cfg.VirtualModels())
@@ -1133,20 +1139,16 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 
 	var backend *config.Backend
 	var lbGroup, lbAffKey string   // affinity group/key for pin invalidation on failure
-	var loopRoute *streamLoopRoute // stream loop detection for this request; nil when not streaming
+	var loopRoute *streamLoopRoute // stream loop detection, for the case that the answer is a stream
 
 	if res == nil {
 		// Passthrough mode — forward to the default backend.
 		backend = d.backend
-		if isStreaming {
-			loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(nil), route: unroutedLoopRoute}
-		}
+		loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(nil), route: unroutedLoopRoute}
 		log.Printf("[proxy] no route for %s, passing through to %s (from=%s ua=%s)",
 			logUnknownModel(d.Model), backend.ID, r.RemoteAddr, logUserAgent(r.UserAgent()))
 	} else {
-		if isStreaming {
-			loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(res.Route), route: d.Target}
-		}
+		loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(res.Route), route: d.Target}
 
 		// ── Request defenders (pre-routing) ────────────────────────────────
 		logVirtual, logReal := logModels(cfg, virtualModel, realModel)
@@ -2067,7 +2069,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 		// Around the decoder too, which runs on this request's goroutine.
 		resp.Body = &containedBody{ReadCloser: newCappedBody(resp.Body, maxBody), count: count}
 
-		if streaming && resp.StatusCode == http.StatusOK {
+		if resp.StatusCode == http.StatusOK && isStream(resp, backendType, streaming) {
 			// Pick the parser that matches the upstream protocol. SSE parsing
 			// for OpenAI/Anthropic (both use text/event-stream); minimal
 			// first-byte-TTFT for Ollama (NDJSON, not parsed).
@@ -2531,10 +2533,14 @@ func detectProtocol(r *http.Request) string {
 func extractNonStreamingUsage(data []byte, backendID, model, backendType string, m *telemetry.Metrics, ctx context.Context) (counts usageCounts, answered string) {
 	var resp map[string]interface{}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return usageCounts{}, ""
+		if backendType != "ollama" {
+			return usageCounts{}, ""
+		}
+		answered, resp = lastJSONLine(data)
 	}
-
-	answered = answeredModel(resp["model"])
+	if answered == "" {
+		answered = answeredModel(resp["model"])
+	}
 	usage, _ := resp["usage"].(map[string]interface{})
 	switch backendType {
 	case "anthropic":
@@ -2553,6 +2559,22 @@ func extractNonStreamingUsage(data []byte, backendID, model, backendType string,
 	}
 	counts.recordTokenMetrics(ctx, m, backendID, model)
 	return counts, answered
+}
+
+// lastJSONLine reads an Ollama stream that was not labeled as one: the first
+// model it names, and its last object, which carries the counts.
+func lastJSONLine(data []byte) (answered string, last map[string]interface{}) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var obj map[string]interface{}
+		if dec.Decode(&obj) != nil {
+			return answered, last
+		}
+		if answered == "" {
+			answered = answeredModel(obj["model"])
+		}
+		last = obj
+	}
 }
 
 // anthropicUsage reads one Anthropic usage object (a Messages API response,
