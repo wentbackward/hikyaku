@@ -49,21 +49,9 @@ func TestRouteParams_CallerAgainstDefaultsAndClamp(t *testing.T) {
 			`"thinking":{"type":"disabled"}`, map[string]any{"thinking": map[string]any{"type": "disabled"}}},
 		"clamp no thinking and the provider's own parameter": {"anthropic", "/v1/messages", "clamp: {enable_thinking: false, thinking: {type: disabled}}",
 			`"thinking":{"type":"enabled","budget_tokens":5}`, map[string]any{"thinking": map[string]any{"type": "disabled"}}},
-		"clamp thinking, caller without": {"anthropic", "/v1/messages", "clamp: {enable_thinking: true}",
-			`"max_tokens":9,"thinking":{"type":"disabled"}`,
-			map[string]any{"max_tokens": 9.0, "temperature": 1.0, "thinking": map[string]any{"type": "enabled", "budget_tokens": 9.0}}},
 		"the route's budget": {"anthropic", "/v1/messages", "defaults: {enable_thinking: true, thinking_budget: 4000}",
 			`"max_tokens":9000`,
 			map[string]any{"max_tokens": 9000.0, "temperature": 1.0, "thinking": map[string]any{"type": "enabled", "budget_tokens": 4000.0}}},
-		"clamp thinking, caller thinks in its own way": {"anthropic", "/v1/messages", "clamp: {enable_thinking: true}, defaults: {thinking_budget: 8000}",
-			`"max_tokens":9000,"thinking":{"type":"enabled","budget_tokens":2000}`,
-			map[string]any{"max_tokens": 9000.0, "thinking": map[string]any{"type": "enabled", "budget_tokens": 2000.0}}},
-		"clamp thinking, caller thinks, another temperature": {"anthropic", "/v1/messages", "clamp: {enable_thinking: true, temperature: 0.2}",
-			`"thinking":{"type":"adaptive","display":"summarized"}`,
-			map[string]any{"temperature": 1.0, "thinking": map[string]any{"type": "adaptive", "display": "summarized"}}},
-		"clamp thinking and its budget, caller with another": {"anthropic", "/v1/messages", "clamp: {enable_thinking: true, thinking_budget: 1024}",
-			`"max_tokens":9000,"thinking":{"type":"enabled","budget_tokens":8000}`,
-			map[string]any{"max_tokens": 9000.0, "temperature": 1.0, "thinking": map[string]any{"type": "enabled", "budget_tokens": 1024.0}}},
 		"adaptive": {"anthropic", "/v1/messages", "thinking_form: adaptive, defaults: {enable_thinking: true, thinking_budget: 8000, temperature: 0.2, top_p: 0.9, top_k: 5}, inject: {output_config: {effort: high}}",
 			`"max_tokens":9`,
 			map[string]any{"max_tokens": 9.0, "thinking": map[string]any{"type": "adaptive"}, "output_config": map[string]any{"effort": "high"}}},
@@ -123,4 +111,117 @@ routes: [{virtual_model: m, backend: be, `+tc.route+`}]
 			}
 		})
 	}
+}
+
+// The budget that goes with enable_thinking: the smallest that Anthropic takes
+// is 1024, and max_tokens has to be larger.
+func TestThinkingBudget(t *testing.T) {
+	budget := func(n float64) map[string]any { return map[string]any{"type": "enabled", "budget_tokens": n} }
+	adaptive := map[string]any{"type": "adaptive"}
+	const refused = -1.0
+	for name, tc := range map[string]struct {
+		route, caller string
+		want          any // the "thinking" that is sent; refused for a 400
+	}{
+		"large max_tokens":             {"defaults: {enable_thinking: true}", `"max_tokens":32000`, budget(8000)},
+		"just enough for 8000":         {"defaults: {enable_thinking: true}", `"max_tokens":9024`, budget(8000)},
+		"1024 are left for the answer": {"defaults: {enable_thinking: true}", `"max_tokens":4096`, budget(3072)},
+		"smallest":                     {"defaults: {enable_thinking: true}", `"max_tokens":2048`, budget(1024)},
+		"max_tokens of the route":      {"defaults: {enable_thinking: true, max_tokens: 4096}", `"x":1`, budget(3072)},
+		"no max_tokens":                {"defaults: {enable_thinking: true}", `"x":1`, budget(8000)},
+		"a budget that is set":         {"defaults: {enable_thinking: true, thinking_budget: 1500}", `"max_tokens":1600`, budget(1500)},
+
+		// Too small to think: the default gives way, what somebody insists on
+		// is not dropped in silence.
+		"too small, default":       {"defaults: {enable_thinking: true}", `"max_tokens":2047`, nil},
+		"cache warming, default":   {"defaults: {enable_thinking: true}", `"max_tokens":0`, nil},
+		"too small, clamp":         {"clamp: {enable_thinking: true}", `"max_tokens":2047`, refused},
+		"too small, caller asks":   {"defaults: {enable_thinking: true}", `"max_tokens":2047,"enable_thinking":true`, refused},
+		"too small, adaptive form": {"thinking_form: adaptive, clamp: {enable_thinking: true}", `"max_tokens":1`, adaptive},
+
+		// A clamp against a caller who thinks.
+		"default, caller's budget":             {"defaults: {enable_thinking: true, thinking_budget: 2000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(20000)},
+		"clamp, caller's larger budget":        {"clamp: {enable_thinking: true}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(8000)},
+		"clamp, caller's smaller budget":       {"clamp: {enable_thinking: true}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":2000}`, budget(8000)},
+		"clamp, caller adaptive":               {"clamp: {enable_thinking: true}", `"max_tokens":32000,"thinking":{"type":"adaptive"}`, budget(8000)},
+		"clamp, caller without":                {"clamp: {enable_thinking: true}", `"max_tokens":32000,"thinking":{"type":"disabled"}`, budget(8000)},
+		"clamp and default budget":             {"clamp: {enable_thinking: true}, defaults: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
+		"clamp of both":                        {"clamp: {enable_thinking: true, thinking_budget: 3000}", `"max_tokens":32000,"thinking_budget":9000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
+		"clamp of the budget, caller's larger": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":20000}`, budget(3000)},
+		"clamp of the budget, no number":       {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":"20000"}`, budget(3000)},
+		"clamp of the budget, caller's lower":  {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":2000}`, budget(2000)},
+		"clamp of the budget, caller adaptive": {"clamp: {thinking_budget: 3000}", `"max_tokens":32000,"thinking":{"type":"adaptive"}`, adaptive},
+		"clamp of the budget, caller without":  {"clamp: {thinking_budget: 3000}", `"max_tokens":32000`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent, rec := sendThinking(t, tc.route, tc.caller)
+			if tc.want == refused {
+				if rec.Code != http.StatusBadRequest || sent != nil || !strings.Contains(rec.Body.String(), "max_tokens of at least 2048") ||
+					!strings.Contains(rec.Body.String(), "invalid_request_error") {
+					t.Fatalf("status %d, sent %v: %s", rec.Code, sent, rec.Body)
+				}
+				return
+			}
+			if rec.Code != http.StatusOK || !reflect.DeepEqual(sent["thinking"], tc.want) {
+				t.Errorf("status %d, sent %v, want thinking %v", rec.Code, sent, tc.want)
+			}
+			if _, ok := sent["thinking_budget"]; ok {
+				t.Error("thinking_budget is no parameter of the API")
+			}
+		})
+	}
+}
+
+// clamp: {enable_thinking: false} takes a caller's thinking away, whatever it
+// looks like and whichever form the route has.
+func TestClampNoThinking_HoldsAgainstEveryForm(t *testing.T) {
+	for _, form := range []string{"budget", "adaptive"} {
+		for _, caller := range []string{
+			`"thinking":{"type":"enabled","budget_tokens":2000}`,
+			`"thinking":{"type":"adaptive"}`,
+			`"thinking":{"type":"adaptive","display":"summarized"}`,
+			`"thinking":{"type":"some_new_form"}`,
+			`"thinking":{"budget_tokens":2000}`,
+			`"thinking":true`,
+			`"thinking":null`,
+			`"enable_thinking":true`,
+			`"enable_thinking":true,"thinking_budget":2000,"thinking":{"type":"enabled","budget_tokens":2000}`,
+			`"chat_template_kwargs":{"enable_thinking":true}`,
+		} {
+			t.Run(form+" "+caller, func(t *testing.T) {
+				sent, rec := sendThinking(t, "thinking_form: "+form+", clamp: {enable_thinking: false}", `"max_tokens":32000,`+caller)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status %d: %s", rec.Code, rec.Body)
+				}
+				for _, k := range []string{"thinking", "enable_thinking", "thinking_budget"} {
+					if v, ok := sent[k]; ok {
+						t.Errorf("%s: %v is sent", k, v)
+					}
+				}
+				if kwargs, _ := sent["chat_template_kwargs"].(map[string]any); len(kwargs) != 0 {
+					t.Errorf("chat_template_kwargs: %v is sent", kwargs)
+				}
+			})
+		}
+	}
+}
+
+// sendThinking sends a request over a route to an Anthropic backend and returns
+// the body that arrived there, nil if none did.
+func sendThinking(t *testing.T, route, caller string) (map[string]any, *httptest.ResponseRecorder) {
+	t.Helper()
+	up := newLoginUpstream(t, nil)
+	s := newLoginServer(t, `
+server: {allow_plaintext: true}
+backends: [{id: be, type: anthropic, base_url: "`+up.URL+`"}]
+routes: [{virtual_model: m, backend: be, `+route+`}]
+`)
+	rec := serveLogin(s, "/v1/messages", `{"model":"m","messages":[{"role":"user","content":"hi"}],`+caller+`}`, nil)
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	var sent map[string]any
+	if len(up.bodies) > 0 {
+		_ = json.Unmarshal(up.bodies[len(up.bodies)-1], &sent)
+	}
+	return sent, rec
 }
