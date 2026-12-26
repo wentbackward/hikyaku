@@ -356,10 +356,10 @@ Both appear in `/v1/models`. Switching models in your client UI changes behaviou
 
 ### Parameter merge order
 
-Parameters are applied in three layers: `defaults < caller < clamp`. The caller's layer has only the sampling keys below. Any other parameter in `defaults` (`min_p`, for example) **replaces** the caller's value, as if it were in `clamp`.
+Parameters are applied in three layers: `defaults < caller < clamp`.
 
-1. **Defaults** — applied if the caller doesn't specify a value
-2. **Caller** — values from the request body (only sampling keys: `temperature`, `top_p`, `top_k`, `max_tokens`, `max_completion_tokens`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `enable_thinking`, `thinking_budget`)
+1. **Defaults** — applied if the caller doesn't specify a value. `max_tokens` and `max_completion_tokens` count as one parameter, and a caller's `thinking` or `chat_template_kwargs.enable_thinking` counts as `enable_thinking`
+2. **Caller** — values from the request body (every parameter)
 3. **Clamp** — always wins; caller cannot override these
 
 ### Auto-routing
@@ -434,7 +434,7 @@ Every request gets its own copy of the values in `defaults`, `clamp` and `inject
 
 **`defaults` / `clamp` vs `inject`**
 
-`defaults` and `clamp` set top-level parameters (and run first); only for the sampling keys does a caller's value win over `defaults`. `inject` is for everything else (and runs after). For sampling keys, prefer `clamp`. For non-sampling keys, use `inject`. There's no enforcement preventing overlap; injecting the same sampling key the route also clamps will resolve to the inject value (route still wins, just via a different mechanism).
+`defaults` and `clamp` set top-level parameters (and run first). `inject` is for everything else (and runs after). For sampling keys, prefer `clamp`. For non-sampling keys, use `inject`. There's no enforcement preventing overlap; injecting the same sampling key the route also clamps will resolve to the inject value (route still wins, just via a different mechanism).
 
 ### Outbound header manipulation
 

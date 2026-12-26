@@ -1,0 +1,75 @@
+package proxy
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// A route's defaults never replace what the caller sent, under any name, and a
+// clamp always does.
+func TestRouteParams_CallerAgainstDefaultsAndClamp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		backendType, path, route, caller string
+		want                             map[string]any // nil: the member is not sent
+	}{
+		"any parameter": {"openai", "/v1/chat/completions", "defaults: {min_p: 0.1, logit_bias: {a: 1}, user: r, temperature: 0.2}",
+			`"min_p":0.9,"logit_bias":{},"temperature":0.7`,
+			map[string]any{"min_p": 0.9, "logit_bias": map[string]any{}, "user": "r", "temperature": 0.7}},
+		"null": {"openai", "/v1/chat/completions", "defaults: {stop: [x], min_p: 0.1}",
+			`"stop":null,"min_p":null`, map[string]any{"stop": nil, "min_p": nil}},
+		"default max_tokens, caller max_completion_tokens": {"openai", "/v1/chat/completions", "defaults: {max_tokens: 4096}",
+			`"max_completion_tokens":5`, map[string]any{"max_completion_tokens": 5.0}},
+		"default max_completion_tokens, caller max_tokens": {"openai", "/v1/chat/completions", "defaults: {max_completion_tokens: 4096}",
+			`"max_tokens":5`, map[string]any{"max_tokens": 5.0}},
+		"clamp max_completion_tokens, caller max_tokens": {"openai", "/v1/chat/completions", "clamp: {max_completion_tokens: 5}",
+			`"max_tokens":4096`, map[string]any{"max_completion_tokens": 5.0}},
+		"clamp max_tokens, caller max_completion_tokens": {"openai", "/v1/chat/completions", "clamp: {max_tokens: 5}",
+			`"max_completion_tokens":4096`, map[string]any{"max_tokens": 5.0}},
+		"default enable_thinking, caller template argument": {"openai", "/v1/chat/completions", "defaults: {enable_thinking: true}",
+			`"chat_template_kwargs":{"enable_thinking":false}`,
+			map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}}},
+		"clamp enable_thinking, caller template argument": {"openai", "/v1/chat/completions", "clamp: {enable_thinking: true}",
+			`"chat_template_kwargs":{"enable_thinking":false}`,
+			map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": true}}},
+		"default enable_thinking, other template argument": {"openai", "/v1/chat/completions", "defaults: {enable_thinking: true}",
+			`"chat_template_kwargs":{"x":1}`,
+			map[string]any{"chat_template_kwargs": map[string]any{"x": 1.0, "enable_thinking": true}}},
+		"default enable_thinking, caller thinking": {"anthropic", "/v1/messages", "defaults: {enable_thinking: true}",
+			`"max_tokens":9,"temperature":0.3,"thinking":{"type":"disabled"}`,
+			map[string]any{"max_tokens": 9.0, "temperature": 0.3, "thinking": map[string]any{"type": "disabled"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent map[string]any
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(raw, &sent)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer backend.Close()
+			s := newLoginServer(t, `
+server: {allow_plaintext: true}
+backends: [{id: be, type: `+tc.backendType+`, base_url: "`+backend.URL+`"}]
+routes: [{virtual_model: m, backend: be, `+tc.route+`}]
+`)
+			mux := http.NewServeMux()
+			s.RegisterRoutes(mux)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path,
+				strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"hi"}],`+tc.caller+`}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			delete(sent, "model")
+			delete(sent, "messages")
+			if !reflect.DeepEqual(sent, tc.want) {
+				t.Errorf("sent %v, want %v", sent, tc.want)
+			}
+		})
+	}
+}

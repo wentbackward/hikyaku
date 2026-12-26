@@ -4,10 +4,20 @@ package router
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/wentbackward/hikyaku/internal/config"
 )
+
+// samplingKeys are the caller's parameters that take part in the merge, and so
+// appear in the log and the journal. The caller's others stay in the body only:
+// they may hold text of the conversation.
+var samplingKeys = map[string]bool{
+	"temperature": true, "top_p": true, "top_k": true,
+	"max_tokens": true, "max_completion_tokens": true,
+	"presence_penalty":  true,
+	"frequency_penalty": true, "seed": true, "stop": true,
+	"enable_thinking": true, "thinking_budget": true,
+}
 
 // Resolution is the output of routing: a concrete backend, the real model
 // name to send upstream, and the merged sampling parameters.
@@ -113,17 +123,21 @@ func (r *Router) resolve(modelName string, body map[string]interface{}, depth in
 	}, nil
 }
 
-// mergeParams applies the three-layer merge: defaults < caller < clamp.
+// mergeParams applies the three-layer merge: defaults < caller < clamp. The
+// result goes over the request body, so it has no default that the caller's
+// body must win over.
 // The values of defaults and clamp are copied: the result goes into a request
 // body, and later steps write into that.
 func mergeParams(defaults, body, clamp map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(defaults)+len(clamp))
 
 	for k, v := range defaults {
-		out[k] = config.CloneValue(v)
+		if !callerSends(body, k) {
+			out[k] = config.CloneValue(v)
+		}
 	}
 	for k, v := range body {
-		if slices.Contains(config.SamplingKeys, k) {
+		if samplingKeys[k] {
 			out[k] = v
 		}
 	}
@@ -132,6 +146,25 @@ func mergeParams(defaults, body, clamp map[string]interface{}) map[string]interf
 		out[k] = config.CloneValue(v)
 	}
 	return out
+}
+
+// callerSends reports whether the request already says what the parameter key
+// is about: under the same name, or under another one for the same thing.
+func callerSends(body map[string]interface{}, key string) bool {
+	_, sent := body[key]
+	switch {
+	case sent:
+	case key == "max_tokens":
+		_, sent = body["max_completion_tokens"]
+	case key == "max_completion_tokens":
+		_, sent = body["max_tokens"]
+	case key == "enable_thinking":
+		if _, sent = body["thinking"]; !sent {
+			kwargs, _ := body["chat_template_kwargs"].(map[string]interface{})
+			_, sent = kwargs["enable_thinking"]
+		}
+	}
+	return sent
 }
 
 // IsMultimodal returns true if any message contains a non-text content part

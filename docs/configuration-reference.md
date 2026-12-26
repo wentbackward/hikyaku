@@ -248,7 +248,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `backend_group` | string |  | a group | yes | Group that serves the route, instead of one backend. |
 | `real_model` | string | virtual_model |  | yes | Model name sent to the backend. |
 | `context_length` | integer | `0` | 0 or more | yes | Has no effect: the model list does not show it. |
-| `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. The caller's own value counts only for temperature, top_p, top_k, max_tokens, max_completion_tokens, presence_penalty, frequency_penalty, seed, stop, enable_thinking, thinking_budget. Any other parameter here replaces what the caller sends, as in clamp. |
+| `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. |
 | `clamp` | map of any value |  |  | yes | Request parameters that replace what the caller sends. |
 | `auto_route` | block |  |  | yes | Picks one of two other routes by the content of the request. This route's other settings are then not used. |
 | `system_prompt` | block |  |  | yes | Changes the system prompt. |

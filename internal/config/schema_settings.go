@@ -2,7 +2,6 @@ package config
 
 import (
 	"reflect"
-	"strings"
 
 	"github.com/wentbackward/hikyaku/internal/capture"
 	"github.com/wentbackward/hikyaku/internal/logger"
@@ -41,13 +40,6 @@ var (
 	minTLSVersions = []string{"1.2", "1.3"}
 	loopModes      = []string{StreamLoopAbort, StreamLoopShadow, StreamLoopOff}
 )
-
-// SamplingKeys are the request parameters that a caller can override in a
-// route's defaults.
-var SamplingKeys = []string{
-	"temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens", "presence_penalty", "frequency_penalty",
-	"seed", "stop", "enable_thinking", "thinking_budget",
-}
 
 // refusedSettings are the places where validate refuses a setting that its
 // type has: the schema leaves them out.
@@ -244,7 +236,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"backend_group":      {text: "Group that serves the route, instead of one backend.", ref: RefGroup},
 		"real_model":         {text: "Model name sent to the backend.", defaultNote: "virtual_model"},
 		"context_length":     {text: "Has no effect: the model list does not show it.", min: limit(0), noEffect: true},
-		"defaults":           {text: "Request parameters used when the caller does not send them. The caller's own value counts only for " + strings.Join(SamplingKeys, ", ") + ". Any other parameter here replaces what the caller sends, as in clamp."},
+		"defaults":           {text: "Request parameters used when the caller does not send them."},
 		"clamp":              {text: "Request parameters that replace what the caller sends."},
 		"auto_route":         {text: "Picks one of two other routes by the content of the request. This route's other settings are then not used."},
 		"system_prompt":      {text: "Changes the system prompt."},

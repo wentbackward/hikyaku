@@ -11,3 +11,12 @@ still loads.
   It applies to the gateway, the metrics listener and all backends, and needs a
   restart. For programs that embed the proxy: `ClientTLSConfig` never returns nil
   any more.
+- **`defaults` on a route always yield to the caller.** For a parameter outside
+  `temperature`, `top_p`, `top_k`, `max_tokens`, `max_completion_tokens`,
+  `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `enable_thinking` and
+  `thinking_budget` (for `min_p`, say), the route's default replaced the caller's
+  value. A default for `max_tokens` also replaced a caller's
+  `max_completion_tokens`, and one for `enable_thinking` the caller's own
+  `thinking`. To keep a value fixed, move it to `clamp`.
+- **A `clamp` of `max_completion_tokens` also holds against a caller's
+  `max_tokens`**, which was sent instead of it.

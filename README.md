@@ -207,7 +207,7 @@ Three layers merge per route, in priority order:
 ```
 
 - **`defaults`** — applied if the caller didn't set the key. *"My preferred defaults."*
-- **caller** — the request body's own values override `defaults`, for the [sampling keys](docs/configuration.md#parameter-merge-order) only; any other key in `defaults` replaces the caller's. *"Let clients tune it."*
+- **caller** — the request body's own values override `defaults`. *"Let clients tune it."*
 - **`clamp`** — applied unconditionally, overriding both. *"This is non-negotiable."*
 
 Use `clamp` sparingly — it's useful for "always on / always off" guarantees like thinking mode, a ceiling on `max_tokens`, or pinning `temperature` for reproducibility.

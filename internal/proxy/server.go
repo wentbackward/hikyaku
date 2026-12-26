@@ -1192,7 +1192,12 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		}
 		// Deduplicate max_tokens vs max_completion_tokens — backends reject both
 		if _, ok := body["max_tokens"]; ok {
-			delete(body, "max_completion_tokens")
+			_, clamped := res.Route.Clamp["max_tokens"]
+			if _, other := res.Route.Clamp["max_completion_tokens"]; other && !clamped {
+				delete(body, "max_tokens") // the caller's: the clamp wins under either name
+			} else {
+				delete(body, "max_completion_tokens")
+			}
 		}
 	}
 
