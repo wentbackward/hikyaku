@@ -235,10 +235,13 @@ func (d *decided) virtualModel() string {
 	return d.Model
 }
 
-// metricModel is the "model" label: for a family the pattern, since callers
-// choose the names under it.
+// metricModel is the "model" label: a name from the configuration, never one
+// that a caller chooses. For a family it is the pattern.
 func (d *decided) metricModel() string {
-	if d.Family {
+	switch {
+	case d.res == nil:
+		return unrouted
+	case d.Family:
 		return d.Target
 	}
 	return d.RealModel

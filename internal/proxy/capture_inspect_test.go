@@ -89,6 +89,40 @@ func TestCapture_NonStreamingWritesFile(t *testing.T) {
 	}
 }
 
+// An object that comes for a stream is captured as a body, without the login that
+// the provider quotes in it.
+func TestCapture_ObjectInsteadOfAStream(t *testing.T) {
+	up := newLoginUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`{"model":"named","quoted":"` + r.Header.Get("Authorization") + `"}`))
+	})
+	dir := t.TempDir()
+	s := newLoginServer(t, `
+server: {allow_plaintext: true}
+sig_message_capture: {enabled: true, output_folder: "`+dir+`", max_messages: 1}
+backends: [{id: be, type: anthropic, base_url: "`+up.URL+`", forward_caller_authorization: true}]
+routes: [{virtual_model: m, backend: be}]
+`)
+	s.Capture().Arm()
+	serveLogin(s, "/v1/messages", `{"model":"m","messages":[],"stream":true}`, http.Header{"Authorization": {"Bearer words-of-the-login"}})
+
+	files := listCaptureFiles(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("%d capture files", len(files))
+	}
+	data, _ := os.ReadFile(files[0])
+	var got struct{ Response capture.ResponseSnapshot }
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got.Response.Body), `"named"`) || got.Response.SSE != "" || got.Response.StatusCode != http.StatusOK {
+		t.Errorf("captured %+v", got.Response)
+	}
+	if strings.Contains(string(data), "words-of-the-login") {
+		t.Error("the caller's login is in the capture")
+	}
+}
+
 func TestCapture_StreamingTeesSSEBytes(t *testing.T) {
 	s, backend := newTestServer(t, nil)
 	defer backend.Close()

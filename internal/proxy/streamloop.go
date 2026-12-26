@@ -57,9 +57,9 @@ func (c loopChannel) String() string {
 // upstream cannot grow the guard's memory without limit.
 const maxLoopChoices = 16
 
-// unroutedLoopRoute labels passthrough requests in metrics and logs. The
-// caller-supplied model name is never used as a label: it is unbounded.
-const unroutedLoopRoute = "(unrouted)"
+// unrouted labels requests without a route (passthrough_unrouted) in metrics and
+// logs. The caller-supplied model name is never used as a label: it is unbounded.
+const unrouted = "(unrouted)"
 
 // streamLoopRoute carries one request's resolved configuration from
 // proxyRequest to the response path.

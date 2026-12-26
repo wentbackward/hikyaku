@@ -75,6 +75,8 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 						w.Header().Set("Content-Type", "application/x-ndjson")
 					default:
 						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = w.Write([]byte("data: {}\n\n"))
+						return
 					}
 					_, _ = w.Write([]byte("{}"))
 				})

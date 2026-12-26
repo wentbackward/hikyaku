@@ -8,48 +8,36 @@ import (
 	"slices"
 )
 
-// isStream reports whether resp is a stream of events (SSE, or Ollama's JSON
-// lines) and not one JSON object. A provider can answer in another form than it
-// was asked for, and the tokens are counted only by the parser of the form that
-// came.
+// A provider can answer with a stream of events (SSE, or Ollama's JSON lines) or
+// with one JSON object, and in another form than it was asked for. The tokens are
+// counted only by the parser of the form that came. The start of the body tells
+// the form, not the Content-Type: servers exist that label either as the other.
 //
-// The lane's own stream type in Content-Type decides. With any other label, or
-// none, the start of the body does: servers exist that label streams as JSON or
-// text. What cannot be told either way is what was asked for. resp.Body is
-// replaced by one that begins with the bytes read here.
-func isStream(resp *http.Response, backendType string, asked bool) bool {
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	form := sseForm
-	streamTypes := []string{"text/event-stream"}
-	if backendType == "ollama" {
-		form = jsonLinesForm
-		streamTypes = []string{"application/x-ndjson", "application/ndjson"}
-	}
-	if slices.Contains(streamTypes, mediaType) {
-		return true
-	}
-	body := &startedBody{ReadCloser: resp.Body}
-	resp.Body = body
-	for {
-		stream, known := form(bytes.TrimLeft(body.start, " \t\r\n"), asked)
-		if known {
-			return stream
-		}
-		if !body.readMore() {
-			return asked
-		}
-	}
-}
+//   - If a stream was asked for, the headers do not wait for the body, and
+//     answerParser finds out while the bytes pass.
+//   - If none was, startsAsStream looks before the headers are sent: an object is
+//     then read whole, and a stream is passed on as it comes.
 
-// sseForm tells an event stream from a JSON object by the start of the body,
-// which has no leading white space. known is false when more of it is needed.
-func sseForm(start []byte, asked bool) (stream, known bool) {
-	switch {
-	case len(start) == 0:
+// maxStartBytes is how much of a body is looked at to learn its form, after the
+// white space that providers send to keep a connection open while the model works.
+const maxStartBytes = 4096
+
+const blank = " \t\r\n"
+
+// answerForm tells a stream from one object by the start of the body, which has
+// no leading white space. known is false when more of it is needed. expected says
+// that a stream was asked for or is what the Content-Type says.
+func answerForm(backendType string, start []byte, expected bool) (stream, known bool) {
+	if len(start) == 0 {
 		return false, false
+	}
+	if backendType == "ollama" {
+		return jsonLinesForm(start)
+	}
+	switch {
 	case start[0] == '{' || start[0] == '[':
 		return false, true
-	case asked:
+	case expected:
 		return true, true
 	}
 	for _, field := range []string{":", "data:", "event:", "id:", "retry:"} {
@@ -60,18 +48,10 @@ func sseForm(start []byte, asked bool) (stream, known bool) {
 	return false, len(start) >= len("event:")
 }
 
-// jsonLinesForm does the same for Ollama, where both forms begin with an
-// object. A line of a stream holds a whole object, so an object that goes on in
-// the next line is no stream. One object in one line is read as a stream of one
-// line if a stream was asked for. If none was, the answer is read whole, and
-// extractNonStreamingUsage finds the last of several objects.
-func jsonLinesForm(start []byte, asked bool) (stream, known bool) {
-	if !asked {
-		return false, true
-	}
-	if len(start) == 0 {
-		return false, false
-	}
+// jsonLinesForm is answerForm for Ollama, where both forms begin with an object.
+// A line of a stream holds a whole object, so an object that goes on in the next
+// line is no stream. One object in one line is read as a stream of one line.
+func jsonLinesForm(start []byte) (stream, known bool) {
 	if start[0] != '{' {
 		return true, true
 	}
@@ -82,9 +62,103 @@ func jsonLinesForm(start []byte, asked bool) (stream, known bool) {
 	return rest[0] != '\n' && rest[0] != '\r', true
 }
 
-// maxStartBytes is how much of a body is read to learn its form. Providers send
-// white space to keep a connection open while the model works.
-const maxStartBytes = 4096
+// startsAsStream reports whether resp, for which no stream was asked, is one.
+// What the start does not tell, the Content-Type does. resp.Body is replaced by a
+// body that begins with the bytes read here.
+//
+// An Ollama answer without the label of a stream is taken for one object:
+// extractNonStreamingUsage also finds the last of several.
+func startsAsStream(resp *http.Response, backendType string) bool {
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	streamTypes := []string{"text/event-stream"}
+	if backendType == "ollama" {
+		streamTypes = []string{"application/x-ndjson", "application/ndjson"}
+	}
+	labeled := slices.Contains(streamTypes, mediaType)
+	if backendType == "ollama" && !labeled {
+		return false
+	}
+	body := &startedBody{ReadCloser: resp.Body}
+	resp.Body = body
+	skip := 0 // leading white space, counted once: there can be much of it
+	for {
+		skip = len(body.start) - len(bytes.TrimLeft(body.start[skip:], blank))
+		start := body.start[skip:]
+		if stream, known := answerForm(backendType, start, labeled); known {
+			return stream
+		}
+		if len(start) >= maxStartBytes || !body.readMore() {
+			return labeled
+		}
+	}
+}
+
+// answerParser is the parser of an answer that is passed on as it comes. It hands
+// a stream to the lane's parser. An object it collects, up to the body cap, and
+// reads at the end like any answer in one piece.
+type answerParser struct {
+	streamParser // of a stream
+	backendType  string
+	// readObject returns what an object says about usage, and records it.
+	readObject func(data []byte) (usageCounts, string)
+
+	start    []byte // passed on, but not enough to tell the form
+	known    bool
+	isObject bool
+	object   []byte
+	counts   usageCounts
+	answered string
+}
+
+func (p *answerParser) feed(in []byte) (forward int, abortTail []byte) {
+	switch {
+	case p.isObject:
+		p.object = append(p.object, in...)
+		return len(in), nil
+	case p.known:
+		return p.streamParser.feed(in)
+	}
+	before, news := len(p.start), in
+	if before == 0 {
+		news = bytes.TrimLeft(in, blank)
+	}
+	p.start = append(p.start, news...)
+	stream, known := answerForm(p.backendType, p.start, true)
+	if !known && len(p.start) < maxStartBytes {
+		return len(in), nil
+	}
+	p.known, p.isObject = true, known && !stream
+	start := p.start
+	p.start = nil
+	if p.isObject {
+		p.object = start
+		return len(in), nil
+	}
+	// The lane's parser counts from the start, of which a part was passed on.
+	n, abortTail := p.streamParser.feed(start)
+	return max(0, n-before) + len(in) - len(news), abortTail
+}
+
+func (p *answerParser) recordFinal() {
+	p.streamParser.recordFinal() // also ends the loop guard
+	if p.isObject {
+		p.counts, p.answered = p.readObject(p.object)
+	}
+}
+
+func (p *answerParser) usage() usageCounts {
+	if p.isObject {
+		return p.counts
+	}
+	return p.streamParser.usage()
+}
+
+func (p *answerParser) answeredModel() string {
+	if p.isObject {
+		return p.answered
+	}
+	return p.streamParser.answeredModel()
+}
 
 // startedBody is a response body of which the start has been read already.
 type startedBody struct {
@@ -93,9 +167,9 @@ type startedBody struct {
 	err   error // of the read that ended the start; returned after it
 }
 
-// readMore adds to the start, and reports whether it can do so again.
+// readMore adds to the start, and reports whether it could.
 func (b *startedBody) readMore() bool {
-	if b.err != nil || len(b.start) >= maxStartBytes {
+	if b.err != nil {
 		return false
 	}
 	buf := make([]byte, 512)

@@ -55,7 +55,7 @@ func (s *Server) refuseZeroContent(ctx context.Context, w http.ResponseWriter, r
 
 	log.Printf("[proxy] [%s] zero_content_detection: action=%s model=%s user_content=%d (minimum %d bytes) messages=%d tokens (limit %d)",
 		rid, zc.Action, models, text, zc.MinUserContentChars, size, zc.MinTotalInputTokens)
-	label := unroutedLoopRoute
+	label := unrouted
 	if route != nil {
 		label = route.VirtualModel // canonical name, not an alias
 	}

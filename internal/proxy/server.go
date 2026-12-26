@@ -1148,7 +1148,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	if res == nil {
 		// Passthrough mode — forward to the default backend.
 		backend = d.backend
-		loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(nil), route: unroutedLoopRoute}
+		loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(nil), route: unrouted}
 		log.Printf("[proxy] no route for %s, passing through to %s (from=%s ua=%s)",
 			logUnknownModel(d.Model), backend.ID, r.RemoteAddr, logUserAgent(r.UserAgent()))
 	} else {
@@ -1207,7 +1207,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 
 		_, asked := body["enable_thinking"]
 		_, clamped := res.Route.Clamp["enable_thinking"]
-		mustThink = asked || clamped
+		_, injected := res.Route.Inject["enable_thinking"]
+		mustThink = asked || clamped || injected
 
 		// Apply merged sampling params back to the body
 		for k, v := range res.Params {
@@ -2083,7 +2084,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 		// Around the decoder too, which runs on this request's goroutine.
 		resp.Body = &containedBody{ReadCloser: newCappedBody(resp.Body, maxBody), count: count}
 
-		if resp.StatusCode == http.StatusOK && isStream(resp, backendType, streaming) {
+		if resp.StatusCode == http.StatusOK && (streaming || startsAsStream(resp, backendType)) {
 			// Pick the parser that matches the upstream protocol. SSE parsing
 			// for OpenAI/Anthropic (both use text/event-stream); minimal
 			// first-byte-TTFT for Ollama (NDJSON, not parsed).
@@ -2091,13 +2092,13 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			// The stream loop guard (nil when detection is off for the route)
 			// rides on the parser, which already decodes every event.
 			guard := newStreamLoopGuard(loopRoute, rid, backendID, s.metrics, metricsCtx, st.loopSampler)
-			var parser streamParser
+			var lane streamParser
 			var ssep *sseParser
 			if backendType == "ollama" {
 				op := newOllamaParser(backendID, held.model, t0, s.metrics, metricsCtx)
 				op.lines.max = st.cfg.MaxResponseLineBytes()
 				op.loop = guard
-				parser = op
+				lane = op
 			} else {
 				ssep = newSSEParser(backendID, held.model, backendType, t0, s.metrics, metricsCtx)
 				ssep.lines.max = st.cfg.MaxResponseLineBytes()
@@ -2106,8 +2107,12 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 				}
 				ssep.loop = guard
 				ssep.rid = rid
-				parser = ssep
+				lane = ssep
 			}
+			parser := &answerParser{streamParser: lane, backendType: backendType,
+				readObject: func(data []byte) (usageCounts, string) {
+					return extractNonStreamingUsage(data, backendID, held.model, backendType, s.metrics, metricsCtx)
+				}}
 			if guard.canAbort() {
 				// An abort replaces the rest of the body with an error tail,
 				// so an upstream Content-Length would no longer hold.
@@ -2160,7 +2165,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
 						CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
 						ReasoningTokens: counts.reasoning, WebSearchRequests: counts.webSearch,
-						Streamed: true, Status: status, Duration: time.Since(t0),
+						Streamed: !parser.isObject, Status: status, Duration: time.Since(t0),
 						EndReason: endReason, LoopChannel: loopChannel,
 					})
 					// A stream the backend failed (a read error before its end,
@@ -2184,8 +2189,21 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					}
 					// end= is the stream's end reason (a fixed set of words):
 					// a 200 stream that counted against the backend says so.
-					rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs stream=true end=%s",
-						rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, endReason)
+					rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs stream=%v end=%s",
+						rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, !parser.isObject, endReason)
+					if parser.isObject {
+						logged := parser.object
+						if capCtx != nil || rlog.level() >= logger.LevelContent {
+							logged = held.login.redact(logged)
+						}
+						if rlog.level() >= logger.LevelContent {
+							logNonStreamingResponse(rid, logged, backendType)
+						}
+						if capCtx != nil {
+							capCtx.finishSuccess(t0, objectSnapshot(status, logged))
+						}
+						return
+					}
 					if ssep != nil && ssep.captureContent {
 						rlog.Content("[resp %s] | %s", rid, held.login.redactString(ssep.ResponseText()))
 					}
@@ -2280,17 +2298,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			}
 
 			if capCtx != nil {
-				truncated := false
-				bodyForCap := logged
-				if len(bodyForCap) > capture.MaxResponseBytes {
-					bodyForCap = bodyForCap[:capture.MaxResponseBytes]
-					truncated = true
-				}
-				capCtx.finishSuccess(t0, capture.ResponseSnapshot{
-					StatusCode: resp.StatusCode,
-					Body:       rawJSON(bodyForCap),
-					Truncated:  truncated,
-				})
+				capCtx.finishSuccess(t0, objectSnapshot(resp.StatusCode, logged))
 			}
 
 			resp.Body = io.NopCloser(bytes.NewReader(data))
@@ -2310,6 +2318,13 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// objectSnapshot is the captured form of an answer in one piece. A login in data
+// has been redacted, so that cutting it to size leaves no part of one.
+func objectSnapshot(status int, data []byte) capture.ResponseSnapshot {
+	kept := data[:min(len(data), capture.MaxResponseBytes)]
+	return capture.ResponseSnapshot{StatusCode: status, Body: rawJSON(kept), Truncated: len(kept) < len(data)}
+}
 
 // translateParams handles backend-specific parameter translation in-place.
 // route is nil for a model without one. An error, whose text is fixed, means that
@@ -2440,10 +2455,10 @@ func enableAnthropicThinking(body map[string]interface{}, budget int, route *con
 // "thinking". Adaptive thinking has no budget and is left alone.
 func clampThinking(body, clamp map[string]interface{}, backendType string, ollamaKeys map[string]struct{}) {
 	if limit, ok := wholeNumber(clamp["thinking_budget"]); ok && backendType == "anthropic" {
-		if thinking, _ := body["thinking"].(map[string]interface{}); thinking["type"] == "enabled" {
-			if budget, ok := wholeNumber(thinking["budget_tokens"]); !ok || budget > limit {
-				thinking["budget_tokens"] = limit
-			}
+		thinking, _ := body["thinking"].(map[string]interface{})
+		sent, has := thinking["budget_tokens"]
+		if budget, ok := wholeNumber(sent); (has || thinking["type"] == "enabled") && (!ok || budget > limit) {
+			thinking["budget_tokens"] = limit
 		}
 	}
 	think, ok := clamp["enable_thinking"].(bool)
