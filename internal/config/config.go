@@ -624,6 +624,9 @@ func validate(cfg *Config) error {
 	if err := validateRoutes(cfg.Routes, ids); err != nil {
 		return err
 	}
+	if err := validateCallerAuthorization(cfg); err != nil {
+		return err
+	}
 	return validateStreamLoop(cfg)
 }
 

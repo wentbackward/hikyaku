@@ -895,7 +895,7 @@ func (s *Server) bearerAuth(next http.HandlerFunc) http.HandlerFunc {
 			jsonError(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		next(w, withProxyKeyUsed(r))
 	}
 }
 
@@ -1171,6 +1171,18 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	held.pick(backend.ID, realModel)
 	body["model"] = realModel
 
+	// ── The caller's own login ─────────────────────────────────────────────
+	// Decided here, once, for the backend this request is sent to.
+	if backend.ForwardCallerAuthorization {
+		login, ok := loginFrom(r)
+		if !ok {
+			rlog.Request("[%s] refusing: backend=%s needs exactly one caller Authorization: Bearer", rid, backend.ID)
+			refuseWithoutLogin(w)
+			return
+		}
+		held.login = login
+	}
+
 	// ── Drop empty messages ────────────────────────────────────────────────
 	// Some clients (OpenClaw) send assistant messages with content: null when
 	// the assistant makes tool_calls but produces no text. Dropping these
@@ -1189,7 +1201,9 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 
 	// ── L2: log transformation summary ─────────────────────────────────────
 	authType := "none"
-	if backend.APIKey != "" {
+	if held.login != "" {
+		authType = "caller"
+	} else if backend.APIKey != "" {
 		authType = backend.AuthType
 		if authType == "" {
 			if backend.Type == "anthropic" {
@@ -1314,6 +1328,9 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// Reserved here (after successful validation) so that 400/404/500
 	// early-returns do not consume slots from the bounded window.
 	capCtx := s.startCapture(st.capture, r, rid, t0, modelName, realModel, backend.ID, protocol, isStreaming, rawBody, newBody)
+	if capCtx != nil {
+		capCtx.login = held.login
+	}
 
 	// ── Per-backend concurrency guard ─────────────────────────────────────
 	release, ok := acquireSemaphore(r.Context(), st, backendID)
@@ -1326,7 +1343,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 
 	rp := &httputil.ReverseProxy{
 		Transport:      s.transport,
-		Director:       director(targetURL, backend, newBody, opts.pathOverride, routeHeaders(res)),
+		Director:       director(targetURL, backend, held.login, newBody, opts.pathOverride, routeHeaders(res)),
 		ModifyResponse: s.modifyResponse(rid, backendID, modelName, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, r.Context(), capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// A connection error or a cap hit counts against the backend and
@@ -1337,6 +1354,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			if bal != nil && outcome == outcomeFailure {
 				bal.InvalidatePin(lbGroup, lbAffKey)
 			}
+			err = held.login.redactErr(err) // classified above
 			// r.URL has been rewritten by the director to the final upstream
 			// scheme/host/path; logger.SafeURL drops the caller's query string.
 			rlog.Request("[%s] %s %s model=%s backend=%s url=%s status=502 dur=%.3fs ERROR: %v",
@@ -1384,6 +1402,7 @@ var errProxyFault = &proxyFaultError{"internal error while processing the respon
 type heldRequest struct {
 	s         *Server
 	bal       *balancer.Balancer
+	login     callerLogin // sent to the backend; "" unless it has forward_caller_authorization
 	backendID string
 	model     string
 	bytes     int64
@@ -1475,6 +1494,7 @@ func (h *heldRequest) abandon() {
 type captureCtx struct {
 	slot    *capture.Slot
 	count   contain.Count
+	login   callerLogin // redacted from what the backend answered
 	payload capture.Payload
 }
 
@@ -1555,6 +1575,8 @@ func (c *captureCtx) finishSuccess(t0 time.Time, resp capture.ResponseSnapshot) 
 
 func (c *captureCtx) write(t0 time.Time, resp capture.ResponseSnapshot) {
 	contain.DoInRequest(whereCapture, c.count, func() {
+		resp.Error = c.login.redactString(resp.Error)
+		resp.SSE = c.login.redactString(resp.SSE)
 		c.payload.Response = resp
 		c.payload.Timing = timing(t0)
 		if err := c.slot.Write(c.payload); err != nil {
@@ -1617,7 +1639,7 @@ func safeHeaders(h http.Header) map[string]string {
 }
 
 // dropConnectionHeaders removes the headers the caller names in Connection
-// (any case), then Connection itself: they are hop-by-hop (RFC 9110 7.6.1).
+// (any case), and Connection itself: they are hop-by-hop (RFC 9110 7.6.1).
 // httputil.ReverseProxy does the same, but after the Director returns, so a
 // caller sending "Connection: Authorization" would make it drop the backend
 // key and any rule header the Director set. Doing it first leaves nothing
@@ -1628,7 +1650,14 @@ func safeHeaders(h http.Header) map[string]string {
 // anything is deleted: deleting while iterating could remove a Connection key
 // not yet visited, and the names it lists would survive.
 func dropConnectionHeaders(h http.Header) {
-	var listed []string
+	for _, name := range connectionHeaders(h) {
+		deleteHeaderAnyCase(h, name)
+	}
+}
+
+// connectionHeaders returns the names of h's Connection headers (any case)
+// and every name they list.
+func connectionHeaders(h http.Header) (listed []string) {
 	for k, vs := range h {
 		if http.CanonicalHeaderKey(k) != "Connection" {
 			continue
@@ -1642,9 +1671,7 @@ func dropConnectionHeaders(h http.Header) {
 			}
 		}
 	}
-	for _, name := range listed {
-		deleteHeaderAnyCase(h, name)
-	}
+	return listed
 }
 
 // deleteHeaderAnyCase deletes name from h whatever the case of its map key.
@@ -1678,7 +1705,8 @@ func stripCredentials(h http.Header) {
 //
 // Credentials: every caller credential header is stripped next, then only
 // the backend's own api_key is set, in its lane's header (a backend without
-// api_key gets none). The header rules run after that, so an operator's add
+// api_key gets none), or, for a backend with forward_caller_authorization,
+// the caller's login. The header rules run after that, so an operator's add
 // still sends a static credential, while a rename never moves a value out of
 // or into a credential header (applyHeaderOps). The body is the buffered
 // one, sent with a Content-Length: no chunking and no caller trailers.
@@ -1686,7 +1714,7 @@ func stripCredentials(h http.Header) {
 // Accept-Encoding is set after the header operations: the proxy reads every
 // response body, so it asks for identity whatever the caller or a headers
 // rule asked for (see encoding.go).
-func director(target *url.URL, backend *config.Backend, body []byte, pathOverride string, routeHeaders config.HeadersOp) func(*http.Request) {
+func director(target *url.URL, backend *config.Backend, login callerLogin, body []byte, pathOverride string, routeHeaders config.HeadersOp) func(*http.Request) {
 	return func(req *http.Request) {
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
@@ -1702,6 +1730,9 @@ func director(target *url.URL, backend *config.Backend, body []byte, pathOverrid
 		// overrides the default; explicit "bearer" serves OAuth tokens on
 		// Anthropic).
 		backend.SetCredential(req.Header)
+		if login != "" {
+			req.Header.Set("Authorization", string(login))
+		}
 		// Anthropic always needs a version header
 		if backend.APIKey != "" && backend.Type == "anthropic" && req.Header.Get("anthropic-version") == "" {
 			req.Header.Set("anthropic-version", "2023-06-01")
@@ -2077,7 +2108,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs stream=true end=%s",
 						rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, endReason)
 					if ssep != nil && ssep.captureContent {
-						rlog.Content("[resp %s] | %s", rid, ssep.ResponseText())
+						rlog.Content("[resp %s] | %s", rid, held.login.redactString(ssep.ResponseText()))
 					}
 					if capCtx != nil {
 						capCtx.finishSuccess(t0, capture.ResponseSnapshot{
@@ -2146,24 +2177,30 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs",
 				rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed)
 
+			// Redacted before it is cut to size, so no part of a login is left.
+			logged := data
+			if capCtx != nil || rlog.level() >= logger.LevelBody {
+				logged = held.login.redact(data)
+			}
+
 			// An upstream error body is content: providers echo the offending
 			// input in it. Levels 1-2 log only its status and length; the
 			// text goes to the body path (level 3, compiled out in hardened).
 			if resp.StatusCode != http.StatusOK {
 				rlog.Request("[%s] upstream error status=%d body_bytes=%d", rid, resp.StatusCode, len(data))
 				if rlog.level() >= logger.LevelBody {
-					rlog.Body("[%s] upstream error body: %s", rid, data[:min(len(data), maxErrorBodyLog)])
+					rlog.Body("[%s] upstream error body: %s", rid, logged[:min(len(logged), maxErrorBodyLog)])
 				}
 			}
 
 			// L4: log non-streaming response content
 			if rlog.level() >= logger.LevelContent {
-				logNonStreamingResponse(rid, data, backendType)
+				logNonStreamingResponse(rid, logged, backendType)
 			}
 
 			if capCtx != nil {
 				truncated := false
-				bodyForCap := data
+				bodyForCap := logged
 				if len(bodyForCap) > capture.MaxResponseBytes {
 					bodyForCap = bodyForCap[:capture.MaxResponseBytes]
 					truncated = true
