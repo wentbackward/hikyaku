@@ -41,7 +41,7 @@ server:
   tls:
     cert: ""                     # path to TLS certificate
     key:  ""                     # path to TLS private key
-  # min_tls_version: "1.3"       # "1.3" (default) or "1.2"
+  # min_tls_version: "1.3"       # "1.2" or "1.3"; default 1.2, in the hardened build 1.3
   transport:
     max_idle_conns: 100          # total idle connections across all backends (default: 100)
     max_idle_conns_per_host: 20  # idle connections per backend (default: 20)
@@ -50,7 +50,7 @@ server:
 
 - **`port`** — TCP port of the gateway. Default: 4000, used when the key is absent or has no value (`port:`, `port: ~`, or an unquoted `${VAR}` that is unset or empty; a quoted `"${VAR}"` that is unset is an empty string, which is a parse error). An explicit `0` binds a free port the kernel picks; the proxy logs the bound address (`listening on 0.0.0.0:41234 ...`). Meant for tests and supervisors that read the log; a deployment behind a Service or a firewall keeps a fixed port.
 - **`passthrough_unrouted`** — when `false` (default), requests for unknown model names are rejected with a 404 that lists available virtual models. When `true`, unknown models are forwarded to the default backend as-is (see `default:` on backends below).
-- **`min_tls_version`** — minimum TLS version for both inbound (client→proxy) and outbound (proxy→backend) connections. `"1.3"` (default) or `"1.2"`. Lower to `"1.2"` only for clients/backends that can't yet negotiate 1.3 — never below. `http://` backends are unaffected (no TLS handshake).
+- **`min_tls_version`** — minimum TLS version for both inbound (client→proxy) and outbound (proxy→backend) connections. `"1.2"` or `"1.3"`, never below. The default is 1.2 in the default build and 1.3 in the hardened build. The log at the start names the version in force. `http://` backends are unaffected (no TLS handshake).
 - **`max_response_body_mb`** — the most one upstream response may carry, in MiB of decoded bytes (after a `gzip` or `deflate` body is decoded). Over it, a non-streamed response (or one whose `Content-Length` is over it) is a `502`, and a stream is cut off at the cap. Default 256; `0` means the default; otherwise 1 to 4096.
 - **`max_response_line_mb`** — the longest line of a streamed response (an SSE line or an Ollama NDJSON object), in MiB. A longer line cuts the stream off. Default 16, or the body cap when that is smaller; `0` means the default; otherwise 1 to `max_response_body_mb`. How both defaults were chosen, and what the client sees: [response size caps](security.md#response-size-caps).
 - **`allow_plaintext`** (not shown) — permits starting without `server.tls` on a trusted network. Ignored by the hardened build, which always requires TLS.

@@ -2,7 +2,6 @@ package config
 
 import (
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
@@ -140,7 +139,7 @@ func CurrentSchema() Schema { return schemaFor(hardenedBuild) }
 func schemaFor(hardened bool) Schema {
 	w := schemaWalk{hardened: hardened, explicitZero: map[string]bool{}}
 	leafPaths("", reflect.TypeOf(explicitPorts{}), func(p string) { w.explicitZero[p] = true })
-	w.object("", reflect.TypeOf(Config{}), reflect.ValueOf(*defaultSettings()), blockInfo{})
+	w.object("", reflect.TypeOf(Config{}), reflect.ValueOf(*defaultSettings(hardened)), blockInfo{})
 	s := Schema{Hardened: hardened, Settings: w.settings, Rules: schemaRules(hardened)}
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -381,7 +380,7 @@ func inheritedFrom(path string) string {
 // defaultSettings returns a configuration that holds the default of every
 // setting: what applyDefaults fills in, what the getters resolve an empty
 // block to, and the few defaults that the code using a setting applies.
-func defaultSettings() *Config {
+func defaultSettings(hardened bool) *Config {
 	zeroContent := &ZeroContentDetectionConfig{}
 	streamLoop := &StreamLoopDetectionConfig{Samples: &StreamLoopSamplesConfig{}}
 	c := &Config{
@@ -392,9 +391,7 @@ func defaultSettings() *Config {
 	}
 	applyDefaults(c, explicitPorts{})
 
-	if c.MinTLS() == tls.VersionTLS13 {
-		c.Server.MinTLSVersion = "1.3"
-	}
+	c.Server.MinTLSVersion = defaultMinTLS(hardened)
 	level, drop := logger.LevelError, c.ShouldDropEmptyContent(nil, nil)
 	c.Server.LogLevel, c.Server.DropEmptyContent = &level, &drop
 	c.SigMessageCapture.MaxMessages = capture.DefaultMaxMessages

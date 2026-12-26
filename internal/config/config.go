@@ -55,7 +55,7 @@ type ServerConfig struct {
 	MaxResponseLineMB   int             `yaml:"max_response_line_mb"` // cap on one line of a streamed response; default 16 (at most the body cap), 0 means use default
 	AllowPlaintext      bool            `yaml:"allow_plaintext"`      // required to start without TLS; appropriate only on Tailscale/private networks
 	TLS                 TLSConfig       `yaml:"tls"`
-	MinTLSVersion       string          `yaml:"min_tls_version"` // "1.2" | "1.3" (default "1.3"); floor for inbound + outbound TLS
+	MinTLSVersion       string          `yaml:"min_tls_version"` // "1.2" | "1.3"; default: defaultMinTLS; floor for inbound + outbound TLS
 	Transport           TransportConfig `yaml:"transport"`
 	DropEmptyContent    *bool           `yaml:"drop_empty_content"` // globally strip nil/empty-content messages; default false
 }
@@ -660,7 +660,7 @@ func applyDefaults(cfg *Config, set explicitPorts) {
 }
 
 func validate(cfg *Config) error {
-	// "" means the default (1.3) at the use site.
+	// "" means the default at the use site (MinTLS).
 	if v := cfg.Server.MinTLSVersion; v != "" && !slices.Contains(minTLSVersions, v) {
 		return errorf("server.min_tls_version must be \"1.2\" or \"1.3\", got %q", cfg.Server.MinTLSVersion)
 	}
@@ -680,11 +680,24 @@ func validate(cfg *Config) error {
 	return validateStreamLoop(cfg)
 }
 
-// MinTLS returns the configured minimum TLS version as a crypto/tls constant.
-// Defaults to TLS 1.3; setting server.min_tls_version: "1.2" lowers the floor
-// for clients on lagging infrastructure (never below 1.2, never plaintext).
+// defaultMinTLS is server.min_tls_version when it is not set: 1.3 in the
+// hardened build, and in the default build 1.2, which is Go's own minimum.
+func defaultMinTLS(hardened bool) string {
+	if hardened {
+		return "1.3"
+	}
+	return "1.2"
+}
+
+// MinTLS returns the minimum TLS version as a crypto/tls constant: what
+// server.min_tls_version says, or the default of this build. It is never below
+// 1.2.
 func (c *Config) MinTLS() uint16 {
-	if c.Server.MinTLSVersion == "1.2" {
+	v := c.Server.MinTLSVersion
+	if v == "" {
+		v = defaultMinTLS(hardenedBuild)
+	}
+	if v == "1.2" {
 		return tls.VersionTLS12
 	}
 	return tls.VersionTLS13

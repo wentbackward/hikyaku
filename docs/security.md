@@ -32,7 +32,7 @@ If neither condition is met, startup fails with a clear message pointing at both
 
 **In the hardened build, plaintext is not an option at all.** `allow_plaintext` is ignored: the gateway refuses to start without `server.tls.cert` + `key`, and a non-loopback metrics bind likewise requires TLS. See [Hardened build](#hardened-build).
 
-**Minimum TLS version.** `server.min_tls_version` sets the floor for both legs — `"1.3"` (default) or `"1.2"`. Lower it to `"1.2"` only to accommodate clients or backends on lagging infrastructure — never below. This is a deliberate no-lock-in knob: the proxy pins a strong default but does not strand operators who can't yet reach 1.3.
+**Minimum TLS version.** `server.min_tls_version` sets the floor for both legs, `"1.2"` or `"1.3"`, never below. Unset, it is 1.2 in the default build and 1.3 in the hardened build. Set `"1.3"` when all clients and backends support it; in the hardened build, lower it to `"1.2"` only for clients or backends on lagging infrastructure. The log at the start names the version in force.
 
 See [TLS with Tailscale](#tls-with-tailscale) for provisioning a cert on a tailnet.
 
@@ -40,7 +40,7 @@ See [TLS with Tailscale](#tls-with-tailscale) for provisioning a cert on a tailn
 
 Standard Go `net/http` transport with system CA bundle. Any backend `base_url` starting with `https://` uses TLS and verifies the server certificate (no `InsecureSkipVerify` anywhere). No additional configuration needed for Anthropic, OpenAI, or any other HTTPS-speaking backend.
 
-**Minimum TLS version** is pinned to `server.min_tls_version` (default 1.3) on the shared outbound transport. `http://` backends are unaffected — they never perform a handshake.
+**Minimum TLS version** is pinned to `server.min_tls_version` (default 1.2, in the hardened build 1.3) on the shared outbound transport. `http://` backends are unaffected — they never perform a handshake.
 
 **In the hardened build the OpenAI lane must be encrypted.** Any `type: openai` backend must have an `https://` base_url; an `http://` openai backend is rejected at startup. (The ollama and anthropic lanes are not constrained — local ollama/vLLM over `http://localhost` still works.)
 
@@ -256,6 +256,7 @@ In addition to compiling out the exposure features above, the hardened build **a
 |---|---|---|
 | Inbound TLS | Optional (`allow_plaintext` escape hatch) | **Mandatory** — refuses to start without `server.tls`; `allow_plaintext` ignored |
 | OpenAI-lane backend scheme | `http://` allowed | **`https://` required** for `type: openai` backends |
+| Default of `server.min_tls_version` | TLS 1.2 | **TLS 1.3** |
 | Affinity key derivation | Unkeyed FNV-1a | **Keyed HMAC-SHA256** with a per-process random key (no precomputation/confirmation oracle) |
 | Request-buffer wiping | None (GC only) | Outbound body zeroed after forward; raw inbound body wiped early |
 | Process memory (Linux) | None | `mlockall` (no swap), `PR_SET_DUMPABLE=0` (no non-root ptrace), `RLIMIT_CORE=0` (no core dumps) |

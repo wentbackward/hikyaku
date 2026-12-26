@@ -38,7 +38,7 @@ func TestNonReloadableChanges_ReportsEachStartupOnlyField(t *testing.T) {
 		{"server.port", "server:\n  port: 4100\n"},
 		{"server.tls.cert", "server:\n  tls:\n    cert: /etc/other.crt\n"},
 		{"server.tls.key", "server:\n  tls:\n    key: /etc/other.key\n"},
-		{"server.min_tls_version", "server:\n  min_tls_version: \"1.2\"\n"},
+		{"server.min_tls_version", "server:\n  min_tls_version: \"" + defaultMinTLS(!hardenedBuild) + "\"\n"},
 		{"server.transport.max_idle_conns", "server:\n  transport:\n    max_idle_conns: 7\n"},
 		{"server.transport.max_idle_conns_per_host", "server:\n  transport:\n    max_idle_conns_per_host: 7\n"},
 		{"server.transport.idle_conn_timeout", "server:\n  transport:\n    idle_conn_timeout: 7\n"},
@@ -122,7 +122,7 @@ func TestNonReloadableChanges_ComparesEffectiveValues(t *testing.T) {
 	next := mustParse(t, `server:
   host: 0.0.0.0
   port: 4000
-  min_tls_version: "1.3"
+  min_tls_version: "`+defaultMinTLS(hardenedBuild)+`"
   transport:
     max_idle_conns: 100
     max_idle_conns_per_host: 20

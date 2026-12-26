@@ -5,12 +5,14 @@ still loads.
 
 ## After v0.5.13
 
-- **TLS 1.3 is now the minimum in the default build too.** `server.min_tls_version`
-  was enforced by the hardened build only. A client or an `https://` backend that
-  speaks TLS 1.2 at most no longer connects: set `server.min_tls_version: "1.2"`.
-  It applies to the gateway, the metrics listener and all backends, and needs a
-  restart. For programs that embed the proxy: `ClientTLSConfig` never returns nil
-  any more.
+- **`server.min_tls_version` now works in the default build too.** Only the
+  hardened build enforced it. A file that says `"1.3"` now really refuses clients
+  and `https://` backends that speak TLS 1.2 at most; if you need them, set `"1.2"`
+  or remove the setting. It applies to the gateway, the metrics listener and all
+  backends. Without the setting nothing changes: the minimum is 1.2 in the default
+  build and 1.3 in the hardened build. The log at the start names it. For programs
+  that embed the proxy, in the default build: `ClientTLSConfig` no longer returns
+  nil, and `Config.MinTLS` returns 1.2, not 1.3, when the setting is not there.
 - **`defaults` on a route always yield to the caller.** For a parameter outside
   `temperature`, `top_p`, `top_k`, `max_tokens`, `max_completion_tokens`,
   `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `enable_thinking` and
@@ -35,10 +37,12 @@ still loads.
   once, and the name of a group or route that does not exist, are named in the log
   at the start. A later version will refuse them. `CONFIG_STRICT=true` does so now
   ([strict mode](configuration.md#strict-mode)).
-- **Failures and timeouts count against a backend for a limited time.** They
-  counted from the start of the proxy; now for the `flow_tracking` window, by
-  default twice the backend's `timeout_seconds` (10 minutes). This changes which
-  backend `least_loaded` and `sticky_least_loaded` find the least loaded.
+- **Success and timeout rates of a backend cover only the `flow_tracking` window.**
+  They covered everything since the start of the proxy; now the window, by default
+  twice the backend's `timeout_seconds` (10 minutes). So an old failure stops
+  counting against a backend when `least_loaded` or `sticky_least_loaded` looks for
+  the least loaded one, and a new one weighs more on a proxy that has run for long.
+  The score is computed as before.
 - **More settings work that had no effect.** Check them if your file has them:
   - `context_length` of a route is shown in `/v1/models`;
   - `monitoring.alive.unhealthy_after` counts for alive checks (without it

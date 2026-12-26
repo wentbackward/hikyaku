@@ -758,12 +758,16 @@ func TestGeneration_AdvancesOnApplyAndNotOnRefusal(t *testing.T) {
 // ApplyConfig refuses, changing nothing, every config that changes a field
 // core reads only at startup; the error lists exactly that field.
 func TestApplyConfig_RefusesEachNonReloadableField(t *testing.T) {
+	otherTLS := "1.3" // not the default of this build
+	if config.CurrentSchema().Hardened {
+		otherTLS = "1.2"
+	}
 	changes := map[string]string{
 		"server.host":                              "server:\n  host: 127.0.0.2\n",
 		"server.port":                              "server:\n  port: 4100\n",
 		"server.tls.cert":                          "server:\n  tls:\n    cert: /etc/other.crt\n",
 		"server.tls.key":                           "server:\n  tls:\n    key: /etc/other.key\n",
-		"server.min_tls_version":                   "server:\n  min_tls_version: \"1.2\"\n",
+		"server.min_tls_version":                   "server:\n  min_tls_version: \"" + otherTLS + "\"\n",
 		"server.transport.max_idle_conns":          "server:\n  transport:\n    max_idle_conns: 7\n",
 		"server.transport.max_idle_conns_per_host": "server:\n  transport:\n    max_idle_conns_per_host: 7\n",
 		"server.transport.idle_conn_timeout":       "server:\n  transport:\n    idle_conn_timeout: 7\n",

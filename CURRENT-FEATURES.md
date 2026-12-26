@@ -48,7 +48,7 @@
 
 ## Security
 - **TLS enforcement** — refuses to start without TLS unless explicitly opted in (inspect); mandatory in hardened
-- **Configurable TLS floor** — `server.min_tls_version` (`1.3` default, `1.2` for lagging infra); enforced inbound + outbound
+- **Configurable TLS floor** — `server.min_tls_version` (`1.2` or `1.3`; default `1.2` in the default build, `1.3` in hardened); enforced inbound + outbound
 - **Constant-time auth** — bearer token comparison
 - **No credential passthrough** — caller `Authorization`, API-key headers, `Proxy-Authorization`, `Cookie` and trailers are stripped before forwarding; only the backend's own `api_key` is sent ([security](docs/security.md#upstream-credentials))
 - **Caller's own provider login** — opt-in per `anthropic` backend (`forward_caller_authorization`): the caller's `Authorization` is sent to that backend only; a request without one is a 401 ([details](docs/configuration.md#forwarding-the-callers-own-login))

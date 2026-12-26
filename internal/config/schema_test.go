@@ -285,7 +285,7 @@ func TestSchema_KnownDefaults(t *testing.T) {
 	for path, want := range map[string]any{
 		"server.port":                             4000,
 		"server.host":                             "0.0.0.0",
-		"server.min_tls_version":                  "1.3",
+		"server.min_tls_version":                  defaultMinTLS(hardenedBuild),
 		"server.max_response_line_mb":             16,
 		"server.drop_empty_content":               false,
 		"telemetry.prometheus.host":               "127.0.0.1",
