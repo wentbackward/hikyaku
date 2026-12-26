@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -854,7 +855,7 @@ func logReload(cfg *config.Config) {
 		if r.AutoRoute != nil {
 			log.Printf("[reload]   route   %-16s → auto(text=%s, vision=%s)", r.VirtualModel, r.AutoRoute.Text, r.AutoRoute.Vision)
 		} else {
-			log.Printf("[reload]   route   %-16s → %s / %s", r.VirtualModel, r.Backend, r.RealModel)
+			log.Printf("[reload]   route   %-16s → %s / %s", r.VirtualModel, r.Backend, cmp.Or(r.RealModel, "the caller's model"))
 		}
 	}
 }

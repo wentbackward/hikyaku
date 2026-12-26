@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -210,7 +211,7 @@ func probeBackends(cfg *config.Config, rt http.RoundTripper) {
 		if r.AutoRoute != nil {
 			continue
 		}
-		byBackend[r.Backend] = append(byBackend[r.Backend], vmodel{r.VirtualModel, r.RealModel})
+		byBackend[r.Backend] = append(byBackend[r.Backend], vmodel{r.VirtualModel, cmp.Or(r.RealModel, "the caller's model")})
 	}
 
 	client := &http.Client{
