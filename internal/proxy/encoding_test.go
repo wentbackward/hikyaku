@@ -516,19 +516,24 @@ func TestEncoding_BrokenGzipStreamEndsAsUpstreamError(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPost, ps.URL+lane.path, bytes.NewReader(encodingRequestBody(lane)))
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := rawClient.Do(req)
-			if err != nil {
+			switch {
+			case err == nil:
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("status %d, want 200 (headers precede the body)", resp.StatusCode)
+				}
+				got, err := io.ReadAll(resp.Body)
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("client read ended with %v, want unexpected EOF", err)
+				}
+				if tc.wantPayloadDelivered && string(got) != lane.payload {
+					t.Errorf("decoded part not delivered: %q", got)
+				}
+			case tc.wantPayloadDelivered || !errors.Is(err, io.EOF):
 				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("status %d, want 200 (headers precede the body)", resp.StatusCode)
-			}
-			got, err := io.ReadAll(resp.Body)
-			if !errors.Is(err, io.ErrUnexpectedEOF) {
-				t.Errorf("client read ended with %v, want unexpected EOF", err)
-			}
-			if tc.wantPayloadDelivered && string(got) != lane.payload {
-				t.Errorf("decoded part not delivered: %q", got)
+			default:
+				// Nothing was decoded: the reverse proxy flushes the header from
+				// a timer, so the connection can close before it is sent.
 			}
 			ev := nextUsage(t, events)
 			if ev.EndReason != EndUpstreamError {
