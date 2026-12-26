@@ -357,7 +357,7 @@ routes:
 ```
 
 - The backend gets the model name that the caller sends, unchanged. So a family has no `real_model`, `alias` or `auto_route`. Everything else works as on any route, `backend_group` included.
-- The `*` stands at the end, after at least one character, and for at least one character. A name longer than 256 bytes, or with a `*` in it, belongs to no family.
+- The `*` stands at the end, after at least one character, and for at least one character. A name longer than 256 bytes, or with a `*` in it, belongs to no family: without `passthrough_unrouted` the caller gets a 404 that says so.
 - A route with exactly the requested name or alias always wins. Between two families the longer beginning wins (`claude-opus-*` before `claude-*`). The order in the file does not matter.
 - What no route and no family matches is an unknown model: refused, or sent to the default backend with `passthrough_unrouted`.
 - `auto_route` can lead to a model of a family (`claude-haiku-5-5`), not to `claude-*` itself.
@@ -1056,7 +1056,7 @@ A host that holds a client's upload, reloads, then releases the body therefore c
 
 ### Embedding: where a request goes
 
-`Generation.Decide(r, body)` answers what the proxy does with a request: the model name the caller sent, the route it leads to (by its `virtual_model`, also for an alias), the route that `auto_route` picks, the model name for the backend, the backend or the group, the protocol, and whether the answer is a stream after the route's `defaults`, `clamp` and `inject`. The proxy serves requests with the same function, so an embedder that checks a request first need not copy the rules. `ErrUnknownModel`, `ErrInvalidBody`, `ErrNotRouted` and `ErrNoBackend` say that the proxy refuses the request.
+`Generation.Decide(r, body)` answers what the proxy does with a request: the model name the caller sent, the route it leads to (by its `virtual_model`, also for an alias), the route that `auto_route` picks, the model name for the backend, the backend or the group, the protocol, and whether the answer is a stream after the route's `defaults`, `clamp` and `inject`. The proxy serves requests with the same function, so an embedder that checks a request first need not copy the rules. It leaves the body as it is and is made to be called once per request. The proxy does not reuse the result, so each call costs one more parse of the body: some milliseconds for each MiB. `ErrUnknownModel`, `ErrInvalidBody`, `ErrNotRouted` and `ErrNoBackend` say that the proxy refuses the request.
 
 - **Same configuration.** Call it on `Server.Generation()`, keep the generation's `ID()` in the request context, and refuse another one in `WithGenerationAdmission`: a reload can come in between.
 - **Access rules need `Route`, `Target` and `Model`.** For a family, `Route` is `claude-*` for every model, those that do not exist yet included, and `Model` is the caller's own text. For an alias or an `auto_route`, `Model` alone does not say what is reached. Treat `Model` as foreign text wherever you log, store or show it, and so `RealModel` when `Family` is true or `Route` is empty.

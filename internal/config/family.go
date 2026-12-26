@@ -62,6 +62,21 @@ func (ix routeIndex) find(model string) *Route {
 	return nil
 }
 
+// FamilyRefusing returns the family whose beginning model has although it does
+// not belong to it: it is too long, has a "*", or is the beginning alone. nil
+// when there is none, or when a route serves model.
+func (c *Config) FamilyRefusing(model string) *Route {
+	if c.routes.find(model) != nil {
+		return nil
+	}
+	for _, r := range c.routes.families {
+		if strings.HasPrefix(model, strings.TrimSuffix(r.VirtualModel, "*")) {
+			return r
+		}
+	}
+	return nil
+}
+
 // validateFamily checks the use of "*" in a route's names, and what goes with
 // a family.
 func validateFamily(r *Route) error {

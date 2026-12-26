@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/wentbackward/hikyaku/internal/config"
@@ -64,10 +65,17 @@ type Decision struct {
 }
 
 // Decide returns what this generation does with the request r, whose body is
-// body. It is the function that serves requests, so its answer is the
-// proxy's; it does not contact a backend and leaves r and body as they are.
+// body. It routes by the function that serves requests, so its answer is the
+// proxy's. It contacts no backend and changes neither r nor body.
+//
 // An error means that the request is refused: ErrNotRouted, ErrInvalidBody,
-// ErrUnknownModel or ErrNoBackend.
+// ErrUnknownModel or ErrNoBackend, by errors.Is. Its text is fixed or from the
+// configuration, never the caller's.
+//
+// It is meant to be called once per request, before the proxy's own call. The
+// proxy does not reuse the result: it routes again, on the generation it
+// serves with. The cost is parsing the body once more, some milliseconds for
+// each MiB; the routing itself takes microseconds.
 //
 // A request can still be refused for other reasons, and a reload can come
 // between this call and the request: compare the generation's ID in a
@@ -104,7 +112,8 @@ type decided struct {
 }
 
 // decide routes a request. It moves Ollama's options to the top level of body,
-// where the merge of the route's parameters sees them.
+// where the merge of the route's parameters sees them. With an error the result
+// has only the Protocol and the Model.
 func decide(cfg *config.Config, rtr *router.Router, opts proxyOpts, r *http.Request, body map[string]interface{}) (*decided, error) {
 	d := &decided{}
 	d.Protocol = opts.protocol
@@ -135,10 +144,14 @@ func decide(cfg *config.Config, rtr *router.Router, opts proxyOpts, r *http.Requ
 			d.Route = entry.VirtualModel
 		}
 	case !cfg.Server.PassthroughUnrouted:
-		return nil, ErrUnknownModel
+		if family := cfg.FamilyRefusing(d.Model); family != nil {
+			return d, fmt.Errorf("%w: a model name of the family %q has at most %d bytes, something in the place of the *, and no * itself",
+				ErrUnknownModel, family.VirtualModel, config.MaxFamilyModelBytes)
+		}
+		return d, ErrUnknownModel
 	default:
 		if d.backend = cfg.DefaultBackend(); d.backend == nil {
-			return nil, ErrNoBackend
+			return d, ErrNoBackend
 		}
 		d.RealModel = d.Model
 	}

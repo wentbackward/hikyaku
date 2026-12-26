@@ -62,10 +62,15 @@ func TestDecide_AgreesWithWhatIsServed(t *testing.T) {
 				s, events, _ := newDecideServer(t, up.URL, backendType, fmt.Sprintf(", passthrough_unrouted: %v", passthrough), routes)
 				for _, model := range models {
 					for _, rest := range []string{``, `,"stream":true`, `,"stream":false`, `,"stream":null`, `,"options":{"stream":true,"top_k":3}`,
-						`,"images":["iVBORw0KGgo="]`} {
+						`,"images":["iVBORw0KGgo="]`,
+						`,"messages":[{"role":"user","content":[{"type":"image"}]}]`} {
 						body := fmt.Sprintf(`{"model":%q%s}`, model, rest)
 						r := httptest.NewRequest(http.MethodPost, path, http.NoBody)
-						d, err := s.Generation().Decide(r, []byte(body))
+						given := []byte(body)
+						d, err := s.Generation().Decide(r, given)
+						if string(given) != body {
+							t.Fatalf("Decide changed the body to %s", given)
+						}
 						sent := len(up.all())
 						rec := serveLogin(s, path, body, nil)
 
@@ -227,5 +232,91 @@ func TestFamily_ModelsListAndLogNameOnlyExamples(t *testing.T) {
 	}
 	if v, _ := logModels(cfg, "claude-other", "claude-other"); v != "<unknown model len=12>" {
 		t.Errorf("a name that only a family covers is logged as %s", v)
+	}
+}
+
+// A name that has a family's beginning but cannot belong to it gets an error
+// that says why, in the format of the caller's API, without the name.
+func TestFamily_RefusalIsClearInEachProtocol(t *testing.T) {
+	const reason = "no route for the model: a model name of the family \"fam-*\" has at most 256 bytes, something in the place of the *, and no * itself"
+	for _, lane := range []struct{ path, typ, shape string }{
+		{"/v1/messages", "anthropic", `{"error":{"message":%s,"type":"not_found_error"},"type":"error"}`},
+		{"/v1/chat/completions", "openai", `{"error":{"message":%s,"type":"proxy_error"}}`},
+		{"/api/chat", "ollama", `{"error":%s}`},
+	} {
+		t.Run(lane.typ, func(t *testing.T) {
+			s, _, _ := newDecideServer(t, "http://127.0.0.1:1", lane.typ, "", `
+  - {virtual_model: "fam-*", backend: be, examples: [fam-1]}`)
+			for model, want := range map[string]string{
+				"fam-" + strings.Repeat("x", 253): reason,
+				"fam-*":                           reason,
+				"fam-a*b":                         reason,
+				"fam-":                            reason,
+				"other":                           `unknown model "other" — available models: [fam-1]`,
+			} {
+				body := fmt.Sprintf(`{"model":%q,"messages":[]}`, model)
+				rec := serveLogin(s, lane.path, body, nil)
+				text, _ := json.Marshal(want)
+				if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusNotFound || got != fmt.Sprintf(lane.shape, text) {
+					t.Errorf("%.20s: status %d, %s", model, rec.Code, got)
+				}
+				_, err := s.Generation().Decide(httptest.NewRequest(http.MethodPost, lane.path, http.NoBody), []byte(body))
+				if !errors.Is(err, ErrUnknownModel) || want == reason && err.Error() != reason {
+					t.Errorf("%.20s: Decide says %v", model, err)
+				}
+			}
+		})
+	}
+}
+
+// When a route sets "stream", the answer is read as what the backend was asked
+// for, not as what the caller asked for, so its tokens are counted.
+func TestRouteSetsStream_TokensAreCounted(t *testing.T) {
+	for _, lane := range []struct{ path, typ, stream, object string }{
+		{"/v1/chat/completions", "openai",
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+			`{"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":5}}`},
+		{"/v1/messages", "anthropic",
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+			`{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":3,"output_tokens":5}}`},
+		{"/api/chat", "ollama",
+			"{\"message\":{\"content\":\"hi\"},\"done\":false}\n{\"done\":true,\"prompt_eval_count\":3,\"eval_count\":5}\n",
+			`{"message":{"content":"hi"},"done":true,"prompt_eval_count":3,"eval_count":5}`},
+	} {
+		for _, how := range []string{"defaults", "clamp", "inject"} {
+			for _, stream := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s %s %v", lane.typ, how, stream), func(t *testing.T) {
+					up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						var asked struct{ Stream *bool }
+						_ = json.NewDecoder(r.Body).Decode(&asked)
+						if asked.Stream == nil && lane.typ == "ollama" || asked.Stream != nil && *asked.Stream {
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = w.Write([]byte(lane.stream))
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(lane.object))
+					}))
+					defer up.Close()
+					s, events, _ := newDecideServer(t, up.URL, lane.typ, "", fmt.Sprintf(`
+  - {virtual_model: m, backend: be, %s: {stream: %v}}`, how, stream))
+					body := fmt.Sprintf(`{"model":"m","messages":[],"stream":%v}`, !stream)
+					if how == "defaults" {
+						body = `{"model":"m","messages":[]}`
+					}
+					rec := serveLogin(s, lane.path, body, nil)
+					want := lane.object
+					if stream {
+						want = lane.stream
+					}
+					if rec.Body.String() != want {
+						t.Errorf("the caller got %s", rec.Body)
+					}
+					if len(*events) != 1 || (*events)[0].Streamed != stream || (*events)[0].PromptTokens != 3 || (*events)[0].CompletionTokens != 5 {
+						t.Errorf("usage: %+v", *events)
+					}
+				})
+			}
+		}
 	}
 }

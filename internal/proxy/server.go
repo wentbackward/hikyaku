@@ -1105,12 +1105,16 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	if err != nil {
 		modelName, _ := body["model"].(string)
 		if errors.Is(err, ErrNoBackend) {
-			jsonError(w, err.Error(), http.StatusServiceUnavailable)
+			protocolError(w, d.Protocol, "proxy_error", err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		log.Printf("[proxy] rejected unknown model %s (from=%s ua=%s)",
 			logUnknownModel(modelName), r.RemoteAddr, logUserAgent(r.UserAgent()))
-		jsonError(w, fmt.Sprintf("unknown model %q — available models: %v", modelName, cfg.VirtualModels()), http.StatusNotFound)
+		msg := fmt.Sprintf("unknown model %q — available models: %v", modelName, cfg.VirtualModels())
+		if cfg.FamilyRefusing(modelName) != nil {
+			msg = err.Error()
+		}
+		protocolError(w, d.Protocol, "proxy_error", msg, http.StatusNotFound)
 		return
 	}
 	protocol, isStreaming, ollamaKeys := d.Protocol, d.Stream, d.ollamaKeys
@@ -2780,9 +2784,16 @@ func protocolError(w http.ResponseWriter, protocol, openAIType, msg string, code
 	var body any
 	switch protocol {
 	case "anthropic":
+		errType := "invalid_request_error"
+		switch {
+		case code == http.StatusNotFound:
+			errType = "not_found_error"
+		case code >= http.StatusInternalServerError:
+			errType = "api_error"
+		}
 		body = map[string]any{
 			"type":  "error",
-			"error": map[string]string{"type": "invalid_request_error", "message": msg},
+			"error": map[string]string{"type": errType, "message": msg},
 		}
 	case "ollama":
 		body = map[string]string{"error": msg}

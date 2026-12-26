@@ -1,7 +1,7 @@
 # Upgrading
 
 What changes for a configuration that already loads. Every old configuration
-still loads.
+still loads, unless an entry here says otherwise.
 
 ## Unreleased
 
@@ -12,12 +12,15 @@ still loads.
 - **`stream` in a route's `defaults`, `clamp` or `inject` works fully.** It reached the
   backend, but the proxy read the answer as the caller had asked for it, so tokens
   were not counted and stream loop detection did not run. For Ollama it was put
-  under `options`, where it has no effect.
+  under `options`, where it has no effect: now such a route really turns streaming
+  on or off. The caller gets the form of answer that the route sets.
 - **A `model` in a route's `inject`** is now the real model in usage events and
   metrics too. For Ollama it was put under `options`, and the request had no model.
 - **`stream` in Ollama's `options` is dropped.** It replaced the caller's own `stream`.
 - **Embeddings are never read as a stream,** also when the caller sends
   `stream: true`.
+- **The error for an unknown model has the format of the caller's API** (Anthropic,
+  OpenAI or Ollama). It had the OpenAI format for all. The status is still 404.
 - A request body `null` gets a 400, not a 404.
 
 ## After v0.5.13
