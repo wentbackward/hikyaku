@@ -116,6 +116,12 @@ estimates them):
 | `stream_loop_abort` | Stream loop detection ended the stream; `LoopChannel` is `reasoning` or `content` |
 | `response_too_large` | The response went over a [decoded response cap](security.md#response-size-caps). Refused with a `502` (not streamed, or a declared length over the cap): no token counts. Cut off mid-stream: the counts it carried so far |
 
+`AnsweredModel` is the model the upstream names in its answer, streamed or
+not, on every lane; empty when it names none. It is the provider's text, cut to
+256 bytes (`hikyaku.MaxAnsweredModelBytes`), and may differ from the model that
+was asked for. Core uses it in no log line, metric or label: check it against a
+list of known names before you do.
+
 An observer that panics does not cause unmetered responses to be served: a
 non-streamed response is withheld and answered with a `502`. A stream has
 already been passed on when its event fires, so there the loss is logged and

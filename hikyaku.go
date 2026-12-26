@@ -138,6 +138,9 @@ const (
 	RefFolder  = config.RefFolder  // a folder on the proxy's machine
 )
 
+// MaxAnsweredModelBytes is the longest UsageEvent.AnsweredModel.
+const MaxAnsweredModelBytes = proxy.MaxAnsweredModelBytes
+
 // UsageEvent.EndReason values. A streamed response's Status is 200 however it
 // ended; only EndReason tells a complete stream from a cut-off one, whose token
 // counts are partial or zero (core never estimates them).

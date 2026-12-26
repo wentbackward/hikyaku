@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wentbackward/hikyaku/internal/balancer"
 	"github.com/wentbackward/hikyaku/internal/capture"
@@ -262,8 +263,17 @@ type UsageEvent struct {
 	RequestID    string
 	VirtualModel string // the route the caller requested
 	RealModel    string // the upstream model name
-	Backend      string // resolved backend id
-	BackendType  string // "openai" | "anthropic" | "ollama"
+	// AnsweredModel is the model text the provider named in its answer: the
+	// "model" of the response, of its first stream chunk that has one, or of
+	// Anthropic's message_start. It can differ from RealModel, for example
+	// when that is a moving name such as "latest". "" when the answer names
+	// none or is an error. The text is cut at MaxAnsweredModelBytes and
+	// otherwise as sent. It is the provider's to choose, so it is not a name
+	// to trust: core puts it in no log line and no metric label, and an
+	// embedder that shows, logs or stores it must treat it as foreign text.
+	AnsweredModel string
+	Backend       string // resolved backend id
+	BackendType   string // "openai" | "anthropic" | "ollama"
 	// PromptTokens is uncached input on every lane, so total input is
 	// PromptTokens + CacheReadTokens + CacheWriteTokens and each class can
 	// be priced on its own. Anthropic: input_tokens (already uncached).
@@ -321,6 +331,24 @@ type UsageEvent struct {
 	// LoopChannel is the measured channel ("reasoning" or "content") that
 	// tripped when EndReason is EndStreamLoopAbort; empty otherwise.
 	LoopChannel string
+}
+
+// MaxAnsweredModelBytes is the longest UsageEvent.AnsweredModel.
+const MaxAnsweredModelBytes = 256
+
+// answeredModel is v, the "model" member of a provider's answer, as
+// UsageEvent.AnsweredModel: "" when it is no text, and cut between two
+// characters when it is too long. The copy keeps no hold of the answer.
+func answeredModel(v interface{}) string {
+	s, _ := v.(string)
+	if len(s) > MaxAnsweredModelBytes {
+		n := MaxAnsweredModelBytes
+		for !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
+	return strings.Clone(s)
 }
 
 // EndReason classifies how a proxied response ended (UsageEvent.EndReason).
@@ -2062,10 +2090,12 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						step(func() { tooLarge(capErr, true) })
 					}
 					var counts usageCounts
+					var answered string
 					var trip *loopTrip
 					var loopChannel string
 					step(parser.recordFinal)
 					step(func() {
+						answered = parser.answeredModel()
 						counts = parser.usage()
 						if backendType == "openai" {
 							counts = counts.withCacheWriteSplit(headerSplit)
@@ -2079,7 +2109,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					endReason := streamEndReason(trip, readErr, reqCtx)
 					s.emitUsage(UsageEvent{
 						Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
-						Backend: backendID, BackendType: backendType,
+						AnsweredModel: answered, Backend: backendID, BackendType: backendType,
 						PromptTokens: counts.prompt, CompletionTokens: counts.completion,
 						CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
 						CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
@@ -2140,15 +2170,16 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			// Meter first: a response whose usage the observer did not take is
 			// not served, and is accounted for as the 502 it becomes.
 			var counts usageCounts
+			var answered string
 			if resp.StatusCode == http.StatusOK {
-				counts = extractNonStreamingUsage(data, backendID, realModel, backendType, s.metrics, metricsCtx)
+				counts, answered = extractNonStreamingUsage(data, backendID, realModel, backendType, s.metrics, metricsCtx)
 				if backendType == "openai" {
 					counts = counts.withCacheWriteSplit(headerSplit)
 				}
 			}
 			if !s.emitUsage(UsageEvent{
 				Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
-				Backend: backendID, BackendType: backendType,
+				AnsweredModel: answered, Backend: backendID, BackendType: backendType,
 				PromptTokens: counts.prompt, CompletionTokens: counts.completion,
 				CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
 				CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
@@ -2456,7 +2487,8 @@ func detectProtocol(r *http.Request) string {
 
 // extractNonStreamingUsage parses the token counts out of a buffered
 // non-streaming upstream response, records them on the Prometheus counters and
-// returns them for the UsageEvent. Each lane reports counts in its own shape:
+// returns them for the UsageEvent, with the model the answer names
+// (UsageEvent.AnsweredModel). Each lane reports counts in its own shape:
 //
 //   - openai:    usage.prompt_tokens / usage.completion_tokens plus the cache
 //     classes and reasoning count (see openAIUsage); the metrics get
@@ -2468,13 +2500,13 @@ func detectProtocol(r *http.Request) string {
 //     /api/embed carries only prompt_eval_count)
 //
 // A body that does not parse, or carries no counts, yields all zeros.
-func extractNonStreamingUsage(data []byte, backendID, model, backendType string, m *telemetry.Metrics, ctx context.Context) usageCounts {
+func extractNonStreamingUsage(data []byte, backendID, model, backendType string, m *telemetry.Metrics, ctx context.Context) (counts usageCounts, answered string) {
 	var resp map[string]interface{}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return usageCounts{}
+		return usageCounts{}, ""
 	}
 
-	var counts usageCounts
+	answered = answeredModel(resp["model"])
 	usage, _ := resp["usage"].(map[string]interface{})
 	switch backendType {
 	case "anthropic":
@@ -2489,10 +2521,10 @@ func extractNonStreamingUsage(data []byte, backendID, model, backendType string,
 		// gets the prompt net of the cache classes it includes.
 		provider := openAIUsage(openAIUsageObject(resp))
 		provider.recordTokenMetrics(ctx, m, backendID, model)
-		return provider.netOfCache()
+		return provider.netOfCache(), answered
 	}
 	counts.recordTokenMetrics(ctx, m, backendID, model)
-	return counts
+	return counts, answered
 }
 
 // anthropicUsage reads one Anthropic usage object (a Messages API response,

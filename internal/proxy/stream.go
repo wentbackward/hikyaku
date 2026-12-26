@@ -40,10 +40,12 @@ type streamParser interface {
 	usageSource
 }
 
-// usageSource exposes the token counts a parser has accumulated so far. It is
-// read once, after recordFinal, on stream close.
+// usageSource exposes the token counts a parser has accumulated so far, and
+// the model the stream named (UsageEvent.AnsweredModel). It is read once,
+// after recordFinal, on stream close.
 type usageSource interface {
 	usage() usageCounts
+	answeredModel() string
 }
 
 // Both concrete parsers must satisfy the accessor the emit site relies on.
@@ -106,6 +108,8 @@ type sseParser struct {
 	// ignored and later flushes are no-ops, so nothing is counted twice and
 	// a stray event after message_stop cannot overwrite the real usage.
 	anthropicFlushed bool
+
+	answered string // UsageEvent.AnsweredModel: the first model the stream names
 
 	// L4 content capture
 	captureContent bool
@@ -296,6 +300,9 @@ func (p *sseParser) noteChoice(idx int, finished bool) {
 }
 
 func (p *sseParser) handleOpenAIEvent(evt map[string]interface{}) {
+	if p.answered == "" {
+		p.answered = answeredModel(evt["model"])
+	}
 	if p.loop != nil {
 		p.observeOpenAILoop(evt)
 	}
@@ -343,6 +350,9 @@ func (p *sseParser) handleAnthropicEvent(evt map[string]interface{}) {
 		if msg, ok := evt["message"].(map[string]interface{}); ok {
 			if id, _ := msg["id"].(string); id != "" {
 				p.loop.setUpstreamID(id)
+			}
+			if p.answered == "" {
+				p.answered = answeredModel(msg["model"])
 			}
 			if usage, ok := msg["usage"].(map[string]interface{}); ok && !p.anthropicFlushed {
 				p.mergeAnthropicUsage(usage)
@@ -465,6 +475,8 @@ func (p *sseParser) recordAnthropicTokens() {
 	}
 }
 
+func (p *sseParser) answeredModel() string { return p.answered }
+
 // usage returns the token classes seen on this stream, prompt as uncached
 // input on every lane. Call after recordFinal.
 func (p *sseParser) usage() usageCounts {
@@ -575,6 +587,7 @@ type ollamaParser struct {
 
 	promptToks     int64
 	completionToks int64
+	answered       string // UsageEvent.AnsweredModel: the first model the stream names
 
 	loop     *streamLoopGuard // nil = loop detection off
 	loopTrip *loopTrip
@@ -630,8 +643,10 @@ func (p *ollamaParser) handleLine(line []byte) {
 		return
 	}
 	var obj struct {
-		PromptEvalCount int64 `json:"prompt_eval_count"`
-		EvalCount       int64 `json:"eval_count"`
+		// Any type: a model that is no text must not cost the counts.
+		Model           interface{} `json:"model"`
+		PromptEvalCount int64       `json:"prompt_eval_count"`
+		EvalCount       int64       `json:"eval_count"`
 		// Text channels for loop detection: /api/chat carries message.*,
 		// /api/generate carries response/thinking. Tool calls are not read.
 		Message *struct {
@@ -654,6 +669,9 @@ func (p *ollamaParser) handleLine(line []byte) {
 		} else if t := p.loop.observe(0, loopContent, content); t != nil {
 			p.loopTrip = t
 		}
+	}
+	if p.answered == "" {
+		p.answered = answeredModel(obj.Model)
 	}
 	if obj.PromptEvalCount > 0 {
 		p.promptToks = obj.PromptEvalCount
@@ -691,6 +709,8 @@ func (p *ollamaParser) recordFinal() {
 		}
 	}
 }
+
+func (p *ollamaParser) answeredModel() string { return p.answered }
 
 // usage returns the counts from Ollama's final object. The protocol has no
 // cache classes, so those stay zero.

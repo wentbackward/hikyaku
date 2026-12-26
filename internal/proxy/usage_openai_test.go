@@ -304,7 +304,7 @@ func TestOpenAIUsage_Shapes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name+"/NonStreaming", func(t *testing.T) {
 			body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":` + tc.usage + `}`
-			got := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context())
+			got, _ := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context())
 			if got != tc.want {
 				t.Errorf("extractNonStreamingUsage = %+v, want %+v", got, tc.want)
 			}
@@ -391,7 +391,7 @@ func TestOpenAIUsage_TopLevelAndChoiceUsageNeverDoubleCount(t *testing.T) {
 			t.Errorf("usage() = %+v, want %+v (top-level usage wins)", got, want)
 		}
 		body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop","usage":` + other + `}],"usage":` + topUsage + `}`
-		if got := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context()); got != want {
+		if got, _ := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context()); got != want {
 			t.Errorf("extractNonStreamingUsage = %+v, want %+v (top-level usage wins)", got, want)
 		}
 	})
@@ -416,7 +416,7 @@ func TestOpenAIUsage_NetOfCacheDoesNotOverflow(t *testing.T) {
 	want := usageCounts{prompt: 0, completion: 1, cacheRead: 6.9e18, cacheWrite: 6.9e18}
 
 	body := `{"choices":[],"usage":` + usage + `}`
-	if got := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context()); got != want {
+	if got, _ := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context()); got != want {
 		t.Errorf("extractNonStreamingUsage = %+v, want %+v", got, want)
 	}
 	p := makeParser(t, "openai")
@@ -471,7 +471,7 @@ func TestUsage_CountBeyondInt64IsZeroInEveryClass(t *testing.T) {
 	for _, tc := range openAI {
 		t.Run("openai/"+tc.name+"/NonStreaming", func(t *testing.T) {
 			body := `{"choices":[],"usage":` + tc.usage + `}`
-			if got := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context()); got != tc.want {
+			if got, _ := extractNonStreamingUsage([]byte(body), "be", "real-m", "openai", nullMetrics(t), t.Context()); got != tc.want {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
@@ -499,7 +499,7 @@ func TestUsage_CountBeyondInt64IsZeroInEveryClass(t *testing.T) {
 			// The non-streamed message carries all classes in one usage object.
 			merged := strings.TrimSuffix(tc.input, "}") + "," + strings.TrimPrefix(tc.output, "{")
 			body := `{"type":"message","content":[],"usage":` + merged + `}`
-			if got := extractNonStreamingUsage([]byte(body), "be", "real-m", "anthropic", nullMetrics(t), t.Context()); got != tc.want {
+			if got, _ := extractNonStreamingUsage([]byte(body), "be", "real-m", "anthropic", nullMetrics(t), t.Context()); got != tc.want {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
@@ -519,7 +519,7 @@ func TestUsage_CountBeyondInt64IsZeroInEveryClass(t *testing.T) {
 
 	t.Run("ollama/NonStreaming", func(t *testing.T) {
 		body := `{"done":true,"prompt_eval_count":` + huge + `,"eval_count":` + huge + `}`
-		if got := extractNonStreamingUsage([]byte(body), "be", "real-m", "ollama", nullMetrics(t), t.Context()); got != (usageCounts{}) {
+		if got, _ := extractNonStreamingUsage([]byte(body), "be", "real-m", "ollama", nullMetrics(t), t.Context()); got != (usageCounts{}) {
 			t.Errorf("got %+v, want zero", got)
 		}
 	})
