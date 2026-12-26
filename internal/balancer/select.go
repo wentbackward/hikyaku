@@ -47,15 +47,7 @@ func loadScore(b *BackendState, staleThreshold time.Duration) float64 {
 	load := b.GetEffectiveLoad(staleThreshold)
 
 	// Add KV cache pressure when metrics are available and fresh
-	if b.MetricsAvailable {
-		b.mu.RLock()
-		cachePct := b.KVCachePct
-		fresh := time.Since(b.LastMetricsUpdate) < staleThreshold
-		b.mu.RUnlock()
-		if fresh && cachePct > 0 {
-			load += cachePct * 2.0
-		}
-	}
+	load += b.freshKVCachePct(staleThreshold) * 2.0
 
 	// Apply flow quality penalties
 	if b.Flow != nil {

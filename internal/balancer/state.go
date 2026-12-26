@@ -207,6 +207,24 @@ func (b *BackendState) GetEffectiveLoad(staleThreshold time.Duration) float64 {
 	return float64(b.InFlight.Load())
 }
 
+// freshKVCachePct returns the scraped KV cache percentage, or 0 when metrics
+// are not available or older than staleThreshold.
+func (b *BackendState) freshKVCachePct(staleThreshold time.Duration) float64 {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if !b.MetricsAvailable || time.Since(b.LastMetricsUpdate) >= staleThreshold {
+		return 0
+	}
+	return max(b.KVCachePct, 0)
+}
+
+// succeededWithin reports whether a real request succeeded in the last d.
+func (b *BackendState) succeededWithin(d time.Duration) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return time.Since(b.LastSuccessAt) < d
+}
+
 // IsOverloadedByMetrics reports whether the scraped KV cache percentage
 // exceeds the configured threshold. Only valid when metrics are fresh.
 func (b *BackendState) IsOverloadedByMetrics(kvCachePct float64, staleThreshold time.Duration) bool {
