@@ -24,12 +24,15 @@ type Resolution struct {
 	Route     *config.Route // source route; nil for passthrough
 	RealModel string
 	// Params contains only sampling parameters — callers must merge these
-	// back into the request body themselves.
+	// back into the request body themselves. They share no map or list with
+	// the configuration.
 	Params map[string]interface{}
 	// SystemPrompt is the route's optional system-prompt mutation.
 	// IsZero() reports whether any mutation was requested.
 	SystemPrompt config.SystemPromptOp
-	// Inject is the route's optional body deep-merge map. Nil if unset.
+	// Inject is the route's optional body deep-merge map. Nil if unset. It is
+	// the configuration's own map: read it, never write to it, and copy its
+	// values (config.CloneValue) into a request body.
 	Inject map[string]interface{}
 	// Headers is the route's optional outbound header manipulation. Applied
 	// after backend.Headers so route wins on conflict.
@@ -119,11 +122,13 @@ func (r *Router) resolve(modelName string, body map[string]interface{}, depth in
 }
 
 // mergeParams applies the three-layer merge: defaults < caller < clamp.
+// The values of defaults and clamp are copied: the result goes into a request
+// body, and later steps write into that.
 func mergeParams(defaults, body, clamp map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(defaults)+len(clamp))
 
 	for k, v := range defaults {
-		out[k] = v
+		out[k] = config.CloneValue(v)
 	}
 	for k, v := range body {
 		if samplingKeys[k] {
@@ -132,7 +137,7 @@ func mergeParams(defaults, body, clamp map[string]interface{}) map[string]interf
 	}
 	// Clamp always wins — caller cannot override.
 	for k, v := range clamp {
-		out[k] = v
+		out[k] = config.CloneValue(v)
 	}
 	return out
 }

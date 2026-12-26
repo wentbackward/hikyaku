@@ -385,6 +385,8 @@ routes:
 - Runs *after* `defaults` / `clamp` and *before* `translateParams`, so injecting `chat_template_kwargs.preserve_thinking` and using `enable_thinking: true` together yields a single merged kwargs map at the backend.
 - For Ollama backends, injected keys are folded into `body.options` along with the rest of the sampling params.
 
+Every request gets its own copy of the values in `defaults`, `clamp` and `inject`, maps and lists included. What the proxy adds to one request (`enable_thinking`, `stream_options.include_usage`, a `system_prompt`) never reaches another request or the loaded configuration.
+
 **`defaults` / `clamp` vs `inject`**
 
 `defaults` and `clamp` operate on the sampling-keys whitelist at the top level (and run first). `inject` is for everything else (and runs after). For sampling keys, prefer `clamp`. For non-sampling keys, use `inject`. There's no enforcement preventing overlap; injecting the same sampling key the route also clamps will resolve to the inject value (route still wins, just via a different mechanism).

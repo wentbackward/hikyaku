@@ -4,9 +4,11 @@ package config
 
 import (
 	"crypto/tls"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -215,6 +217,29 @@ type Route struct {
 	Headers          HeadersOp              `yaml:"headers"`            // outbound header manipulation applied after backend.Headers (route wins on conflict)
 	DropEmptyContent *bool                  `yaml:"drop_empty_content"` // override backend/global; nil = inherit
 	Defenders        *RouteDefenderConfig   `yaml:"defenders"`
+}
+
+// CloneValue returns a copy of a value from Defaults, Clamp or Inject that
+// shares no map or list with v. These values belong to the configuration, which
+// all requests read at the same time: one that goes into a request body must be
+// copied, because later steps write into the body.
+func CloneValue(v interface{}) interface{} {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		out := maps.Clone(v)
+		for k, e := range out {
+			out[k] = CloneValue(e)
+		}
+		return out
+	case []interface{}:
+		out := slices.Clone(v)
+		for i, e := range out {
+			out[i] = CloneValue(e)
+		}
+		return out
+	default:
+		return v // a scalar
+	}
 }
 
 type JournalConfig struct {

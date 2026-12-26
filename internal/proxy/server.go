@@ -2144,7 +2144,8 @@ func mutateString(s string, op config.SystemPromptOp) string {
 
 // deepMergeInto recursively merges src into dst. Maps are merged per leaf key
 // with src winning. Arrays and scalars are replaced wholesale (concatenation
-// rarely matches intent and breaks idempotency).
+// rarely matches intent and breaks idempotency). src is a route's inject, so
+// dst gets copies: nothing written to dst later reaches the configuration.
 func deepMergeInto(dst, src map[string]interface{}) {
 	for k, v := range src {
 		if srcMap, ok := v.(map[string]interface{}); ok {
@@ -2153,7 +2154,7 @@ func deepMergeInto(dst, src map[string]interface{}) {
 				continue
 			}
 		}
-		dst[k] = v
+		dst[k] = config.CloneValue(v)
 	}
 }
 
