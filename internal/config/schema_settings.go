@@ -164,25 +164,25 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(LoadBalancingConfig{}): {
 		"metrics":       {text: "Reading the backends' own metrics."},
-		"flow_tracking": {text: "The time window for statistics on requests."},
+		"flow_tracking": {text: "The time window in which failed requests and timeouts count against a backend when the least loaded one is chosen."},
 		"recovery":      {text: "How a failed backend comes back."},
 	},
 	reflect.TypeOf(GroupMonitoringConfig{}): {
 		"alive":         {text: "Extra checks that a backend works. It is alive when any of the probes succeeds."},
 		"metrics":       {text: "Reading the backends' own metrics."},
-		"flow_tracking": {text: "The time window for statistics on requests."},
+		"flow_tracking": {text: "The time window in which failed requests and timeouts count against a backend when the least loaded one is chosen."},
 		"recovery":      {text: "How a failed backend comes back."},
 	},
 	reflect.TypeOf(MetricsConfig{}): {
-		"startup_retries":         {text: "Has no effect.", min: limit(0), noEffect: true},
-		"startup_backoff_seconds": {text: "Has no effect.", min: limit(0), noEffect: true},
-		"retry_interval_seconds":  {text: "Seconds between new attempts when a backend's metrics could not be read at startup.", min: limit(0)},
+		"startup_retries":         {text: "Attempts to read a backend's metrics, after a first one at startup that failed, before retry_interval_seconds counts.", min: limit(0)},
+		"startup_backoff_seconds": {text: "Seconds between those attempts.", min: limit(0)},
+		"retry_interval_seconds":  {text: "Seconds between the attempts after those, for as long as the metrics cannot be read. There are attempts only while health_check is on.", min: limit(0)},
 		"scrape_timeout_seconds":  {text: "Timeout in seconds of those attempts and of the reads after one succeeds.", min: limit(0)},
 	},
 	reflect.TypeOf(FlowTrackingConfig{}): {
-		"window_mode":          {text: "Has no effect.", values: []string{"multiplier", "fixed"}, noEffect: true},
-		"window_multiplier":    {text: "Has no effect.", min: limit(0), noEffect: true},
-		"window_fixed_seconds": {text: "Has no effect.", min: limit(0), noEffect: true},
+		"window_mode":          {text: "Length of the window: multiplier for a multiple of the backend's timeout_seconds, fixed for window_fixed_seconds. Any other value counts as multiplier.", values: []string{"multiplier", "fixed"}},
+		"window_multiplier":    {text: "The window as a multiple of timeout_seconds.", min: limit(0)},
+		"window_fixed_seconds": {text: "The window in seconds, in the mode fixed.", min: limit(0)},
 	},
 	reflect.TypeOf(RecoveryConfig{}): {
 		"retry_delay_seconds": {text: "Seconds before an unhealthy backend is tried again.", min: limit(0)},
@@ -191,7 +191,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 	reflect.TypeOf(AliveConfig{}): {
 		"enabled":          {text: onOff + "false keeps the probes but does not run them.", values: []string{"true", "false"}},
 		"interval_seconds": {text: "Seconds between checks.", min: limit(0)},
-		"unhealthy_after":  {text: "Has no effect: health_check.unhealthy_after counts for these checks too.", min: limit(0), noEffect: true},
+		"unhealthy_after":  {text: "Failed checks in a row after which a backend is unhealthy.", min: limit(0)},
 		"probes":           {text: "The checks to run. Without any, there are no alive checks."},
 	},
 	reflect.TypeOf(AliveProbe{}): {
@@ -235,7 +235,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"backend":            {text: "Backend that serves the route.", ref: RefBackend, enforced: true},
 		"backend_group":      {text: "Group that serves the route, instead of one backend.", ref: RefGroup},
 		"real_model":         {text: "Model name sent to the backend.", defaultNote: "virtual_model"},
-		"context_length":     {text: "Has no effect: the model list does not show it.", min: limit(0), noEffect: true},
+		"context_length":     {text: "Context length in tokens that /v1/models shows for the route. 0 shows none.", min: limit(0)},
 		"defaults":           {text: "Request parameters used when the caller does not send them."},
 		"clamp":              {text: "Request parameters that replace what the caller sends."},
 		"auto_route":         {text: "Picks one of two other routes by the content of the request. This route's other settings are then not used."},
@@ -274,7 +274,7 @@ var settingInfo = map[reflect.Type]map[string]info{
 	reflect.TypeOf(OverloadConfig{}): {
 		"max_concurrency":      {text: "Requests at the same time from which a backend counts as busy. 0 is no limit.", min: limit(0)},
 		"kv_cache_pct":         {text: "Share of its KV cache in use, from 0 to 1, from which a backend counts as busy. 0 turns it off. Needs metrics_scrape.", min: limit(0), max: limit(1)},
-		"stale_metrics_action": {text: "Has no effect.", values: []string{"pin", "bail"}, noEffect: true},
+		"stale_metrics_action": {text: "Has no effect: metrics older than stale_threshold_seconds are never used.", values: []string{"pin", "bail"}, noEffect: true},
 	},
 	reflect.TypeOf(HealthCheckConfig{}): {
 		"enabled":          {text: onOff + "false turns the checks off.", values: []string{"true", "false"}},

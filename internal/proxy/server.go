@@ -948,6 +948,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		Object  string `json:"object"`
 		Created int64  `json:"created"`
 		OwnedBy string `json:"owned_by"`
+
+		ContextLength int `json:"context_length,omitempty"`
 	}
 	var data []modelEntry
 	for i := range cfg.Routes {
@@ -962,6 +964,8 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 				Object:  "model",
 				Created: 0,
 				OwnedBy: "hikyaku",
+
+				ContextLength: route.ContextLength,
 			})
 		}
 	}

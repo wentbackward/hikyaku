@@ -95,10 +95,21 @@ type healthJob struct {
 	// Metrics retry
 	metricsPath          string
 	metricsInterval      time.Duration // between retries
+	startupRetries       int           // the first retries, startupBackoff apart
+	startupBackoff       time.Duration
 	scrapeInterval       time.Duration // once it works
 	metricsTimeout       time.Duration
 	metricsScrapeEnabled bool
 	transitedToScrape    bool
+}
+
+// nextMetricsRetry returns the time until the next attempt to read /metrics.
+func (j *healthJob) nextMetricsRetry() time.Duration {
+	if j.startupRetries > 0 {
+		j.startupRetries--
+		return j.startupBackoff
+	}
+	return j.metricsInterval
 }
 
 // aliveJob describes one alive-check probe target.
@@ -144,7 +155,7 @@ func New(cfg *config.Config, opts ...Option) *Balancer {
 	for name, grpCfg := range cfg.Groups {
 		states := make(map[string]*BackendState, len(cfg.Backends))
 		for _, be := range cfg.GroupBackends(name) {
-			windowSec := cfg.GetFlowWindowDuration(grpCfg)
+			windowSec := cfg.GetFlowWindowDuration(grpCfg, be.TimeoutSeconds)
 			states[be.ID] = NewBackendState(be.ID, be.BaseURL, 1, windowSec)
 		}
 
@@ -365,13 +376,16 @@ func (b *Balancer) startMonitoring(cfg *config.Config) {
 
 			// Populate metrics retry info if scraping was requested but failed
 			if scrapeCfg != nil {
+				metrics := cfg.GetMetricsConfig(scrapeCfg)
+				job.startupRetries = metrics.StartupRetries
+				job.startupBackoff = time.Duration(metrics.StartupBackoffSec) * time.Second
 				job.metricsPath = scrapeCfg.GetScrapePath()
 				job.scrapeInterval = time.Duration(scrapeCfg.GetScrapeInterval()) * time.Second
-				job.metricsInterval = time.Duration(cfg.GetMetricsConfig(scrapeCfg).RetryIntervalSec) * time.Second
+				job.metricsInterval = time.Duration(metrics.RetryIntervalSec) * time.Second
 				if job.metricsInterval <= 0 {
 					job.metricsInterval = 120 * time.Second
 				}
-				job.metricsTimeout = time.Duration(cfg.GetMetricsConfig(scrapeCfg).ScrapeTimeoutSeconds) * time.Second
+				job.metricsTimeout = time.Duration(metrics.ScrapeTimeoutSeconds) * time.Second
 				if job.metricsTimeout <= 0 {
 					job.metricsTimeout = 3 * time.Second
 				}
@@ -430,9 +444,6 @@ func (b *Balancer) startAliveChecks(cfg *config.Config) {
 		if job.interval <= 0 {
 			job.interval = 60 * time.Second
 		}
-		if job.unhealthyAfter == 0 {
-			job.unhealthyAfter = 3
-		}
 		b.monitor(job.interval, func() { b.runAliveCheck(job) })
 	}
 }
@@ -443,7 +454,7 @@ func (b *Balancer) runAliveCheck(job *aliveJob) {
 	if len(job.probes) > 0 {
 		if alive := b.ac.checkAlive(job.url, job.probes); !alive {
 			job.failures++
-			b.markUnhealthy(job.id, job.failures)
+			b.markUnhealthy(job.id, job.failures, job.unhealthyAfter)
 		} else {
 			job.failures = 0
 			b.markHealthy(job.id)
@@ -466,7 +477,7 @@ func (b *Balancer) runAliveCheck(job *aliveJob) {
 			if len(job.probes) > 0 {
 				if alive := b.ac.checkAlive(job.url, job.probes); !alive {
 					job.failures++
-					b.markUnhealthy(job.id, job.failures)
+					b.markUnhealthy(job.id, job.failures, job.unhealthyAfter)
 				} else {
 					job.failures = 0
 					b.markHealthy(job.id)
@@ -503,7 +514,7 @@ func (b *Balancer) doScrape(job *scrapeJob) {
 	body, err := b.hc.scrapeMetrics(resolveProbeURL(job.url, job.path), job.timeout)
 	if err != nil {
 		job.failures++
-		b.markUnhealthy(job.id, job.failures)
+		b.markUnhealthy(job.id, job.failures, 0)
 		return
 	}
 
@@ -531,18 +542,19 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 	status, err := b.hc.probe(probeURL, job.timeout)
 	if err != nil || status != http.StatusOK {
 		job.failures++
-		b.markUnhealthy(job.id, job.failures)
+		b.markUnhealthy(job.id, job.failures, 0)
 	} else {
 		job.failures = 0
 		b.markHealthy(job.id)
 	}
 
-	// If metrics retry is enabled, start a secondary ticker for /metrics polling
+	// If metrics retry is enabled, start a timer for /metrics polling
+	var metricsTimer *time.Timer
 	var metricsChan <-chan time.Time
 	if job.metricsScrapeEnabled {
-		ticker := time.NewTicker(job.metricsInterval)
-		defer ticker.Stop()
-		metricsChan = ticker.C
+		metricsTimer = time.NewTimer(job.nextMetricsRetry())
+		defer metricsTimer.Stop()
+		metricsChan = metricsTimer.C
 	}
 
 	ticker := time.NewTicker(job.interval)
@@ -562,7 +574,7 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 			status, err := b.hc.probe(probeURL, job.timeout)
 			if err != nil || status != http.StatusOK {
 				job.failures++
-				b.markUnhealthy(job.id, job.failures)
+				b.markUnhealthy(job.id, job.failures, 0)
 			} else {
 				job.failures = 0
 				b.markHealthy(job.id)
@@ -570,6 +582,7 @@ func (b *Balancer) runHealthCheck(job *healthJob) {
 
 		case <-metricsChan:
 			// Periodically try /metrics to see if it's now available
+			metricsTimer.Reset(job.nextMetricsRetry())
 			if job.metricsScrapeEnabled && !job.transitedToScrape {
 				metricsURL := resolveProbeURL(job.url, job.metricsPath)
 				body, err := b.hc.scrapeMetrics(metricsURL, job.metricsTimeout)
@@ -610,7 +623,9 @@ func (b *Balancer) markHealthy(id string) {
 	}
 }
 
-func (b *Balancer) markUnhealthy(id string, failures int) {
+// markUnhealthy records failed checks in a row; from threshold on, 0 for the
+// group's health_check.unhealthy_after, the backend is unhealthy.
+func (b *Balancer) markUnhealthy(id string, failures, threshold int) {
 	for _, grp := range b.groups {
 		st, ok := grp.States[id]
 		if !ok {
@@ -628,11 +643,11 @@ func (b *Balancer) markUnhealthy(id string, failures int) {
 			return
 		}
 		wasHealthy := st.IsHealthy()
-		threshold := grp.Cfg.HealthCheck.UnhealthyAfter
-		if threshold == 0 {
-			threshold = 3
+		after := threshold
+		if after == 0 {
+			after = grp.Cfg.HealthCheck.UnhealthyAfter
 		}
-		st.RecordFailure(failures, threshold)
+		st.RecordFailure(failures, after)
 		if wasHealthy && !st.IsHealthy() {
 			log.Printf("[lb] backend %-20s UNHEALTHY (failures=%d)", id, failures)
 		}

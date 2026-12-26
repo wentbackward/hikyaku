@@ -60,10 +60,7 @@ func loadScore(b *BackendState, staleThreshold time.Duration) float64 {
 
 		// Failure penalty: penalize backends with high timeout rates
 		// 0.0 if no timeouts, up to 3.0 if all requests timeout
-		var failurePenalty float64
-		if stats.Dispatched > 0 {
-			failurePenalty = float64(stats.Timeout) / float64(stats.Dispatched) * 3.0
-		}
+		failurePenalty := stats.TimeoutRate * 3.0
 
 		// Stall penalty: penalize backends with many stalled (incomplete) requests
 		stallPenalty := float64(stats.Stalled) * 3.0

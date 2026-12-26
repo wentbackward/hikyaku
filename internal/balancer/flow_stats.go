@@ -5,123 +5,98 @@ import (
 	"time"
 )
 
+// flowSlots is the number of parts a window is counted in: what happened leaves
+// the statistics one part at a time.
+const flowSlots = 30
+
 // FlowStats tracks message flow statistics for a backend over a rolling window.
 type FlowStats struct {
-	mu             sync.Mutex
-	windowSeconds  int
-	dispatched     int
-	completed      int
-	success        int
-	failure        int
-	timeout        int
-	sumTTFTMs      float64
-	lastDispatched time.Time
-	lastCompleted  time.Time
-	lastSuccess    time.Time
+	mu    sync.Mutex
+	slot  time.Duration // length of one part of the window
+	slots [flowSlots]flowCounts
+	open  int // requests sent and not completed, however old
+}
+
+// flowCounts is what completed in one part of the window.
+type flowCounts struct {
+	number                      int64 // which part since the epoch
+	completed, success, timeout int
+	sumTTFTMs                   float64
 }
 
 // NewFlowStats creates a new FlowStats tracker with the given window duration.
 func NewFlowStats(windowSeconds int) *FlowStats {
-	return &FlowStats{
-		windowSeconds: windowSeconds,
-	}
+	return &FlowStats{slot: time.Duration(max(windowSeconds, 1)) * time.Second / flowSlots}
 }
 
 // Dispatch records that a request was sent to this backend.
 func (fs *FlowStats) Dispatch() {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	fs.dispatched++
-	fs.lastDispatched = time.Now()
+	fs.open++
 }
 
 // Withdraw takes back a Dispatch whose request was never sent.
 func (fs *FlowStats) Withdraw() {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	fs.dispatched--
+	fs.open--
 }
 
 // Complete records that a request completed (regardless of outcome).
 func (fs *FlowStats) Complete(success, timedOut bool, ttftMs float64) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	fs.completed++
-	if timedOut {
-		fs.timeout++
-	} else if success {
-		fs.success++
-		fs.lastSuccess = time.Now()
-	} else {
-		fs.failure++
+	fs.open--
+	now := fs.now()
+	c := &fs.slots[now%flowSlots]
+	if c.number != now {
+		*c = flowCounts{number: now}
 	}
-	fs.sumTTFTMs += ttftMs
-	fs.lastCompleted = time.Now()
+	c.completed++
+	if timedOut {
+		c.timeout++
+	} else if success {
+		c.success++
+	}
+	c.sumTTFTMs += ttftMs
 }
 
-// GetStats returns a snapshot of the current flow statistics.
-// Computes derived metrics over the rolling window.
+// now is the number of the current part of the window.
+func (fs *FlowStats) now() int64 { return time.Now().UnixNano() / int64(fs.slot) }
+
+// GetStats returns the statistics of the requests that completed in the window.
 func (fs *FlowStats) GetStats() (stats FlowSnapshot) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 
-	now := time.Now()
-	windowDur := time.Duration(fs.windowSeconds) * time.Second
-
-	// Calculate window-relative counts
-	// For simplicity, we use total counts but factor in staleness
-	stats.Dispatched = fs.dispatched
-	stats.Completed = fs.completed
-	stats.Success = fs.success
-	stats.Failure = fs.failure
-	stats.Timeout = fs.timeout
-	stats.Stalled = fs.dispatched - fs.completed
-	if stats.Stalled < 0 {
-		stats.Stalled = 0
-	}
-
-	// Average TTFT
-	if fs.completed > 0 {
-		stats.AvgTTFTMs = fs.sumTTFTMs / float64(fs.completed)
-	}
-
-	// Success rate
-	if fs.completed > 0 {
-		stats.SuccessRate = float64(fs.success) / float64(fs.completed)
-	} else {
-		stats.SuccessRate = 1.0
-	}
-
-	// Throughput (requests per second over window)
-	if fs.windowSeconds > 0 {
-		stats.Throughput = float64(fs.dispatched) / float64(fs.windowSeconds)
-	}
-
-	// Staleness factor: how long since last success (0.0 = fresh, 1.0 = cold)
-	if !fs.lastSuccess.IsZero() {
-		sinceLastSuccess := now.Sub(fs.lastSuccess)
-		if sinceLastSuccess < windowDur {
-			stats.StalenessFactor = sinceLastSuccess.Seconds() / windowDur.Seconds()
-		} else {
-			stats.StalenessFactor = 1.0
+	oldest := fs.now() - flowSlots + 1
+	var sumTTFTMs float64
+	for i := range fs.slots {
+		if c := &fs.slots[i]; c.number >= oldest {
+			stats.Completed += c.completed
+			stats.Success += c.success
+			stats.Timeout += c.timeout
+			sumTTFTMs += c.sumTTFTMs
 		}
-	} else {
-		stats.StalenessFactor = 1.0
 	}
-
-	return
+	stats.Stalled = max(fs.open, 0)
+	stats.SuccessRate = 1
+	if stats.Completed > 0 {
+		stats.SuccessRate = float64(stats.Success) / float64(stats.Completed)
+		stats.TimeoutRate = float64(stats.Timeout) / float64(stats.Completed)
+		stats.AvgTTFTMs = sumTTFTMs / float64(stats.Completed)
+	}
+	return stats
 }
 
 // FlowSnapshot is an immutable snapshot of flow statistics.
 type FlowSnapshot struct {
-	Dispatched      int
-	Completed       int
-	Success         int
-	Failure         int
-	Timeout         int
-	Stalled         int
-	AvgTTFTMs       float64
-	SuccessRate     float64
-	Throughput      float64
-	StalenessFactor float64
+	Completed   int
+	Success     int
+	Timeout     int
+	Stalled     int // sent and not completed, however old
+	SuccessRate float64
+	TimeoutRate float64
+	AvgTTFTMs   float64
 }

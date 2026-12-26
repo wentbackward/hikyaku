@@ -35,3 +35,15 @@ still loads.
   once, and the name of a group or route that does not exist, are named in the log
   at the start. A later version will refuse them. `CONFIG_STRICT=true` does so now
   ([strict mode](configuration.md#strict-mode)).
+- **Failures and timeouts count against a backend for a limited time.** They
+  counted from the start of the proxy; now for the `flow_tracking` window, by
+  default twice the backend's `timeout_seconds` (10 minutes). This changes which
+  backend `least_loaded` and `sticky_least_loaded` find the least loaded.
+- **More settings work that had no effect.** Check them if your file has them:
+  - `context_length` of a route is shown in `/v1/models`;
+  - `monitoring.alive.unhealthy_after` counts for alive checks (without it
+    `health_check.unhealthy_after` counts, as before);
+  - `startup_retries` and `startup_backoff_seconds` add attempts to read the
+    metrics soon after the start: 3, at 5 seconds, unless set.
+- **Settings that still have no effect are named in a warning**:
+  `overload.stale_metrics_action`, and `defenders` on a backend.

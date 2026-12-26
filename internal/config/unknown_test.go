@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestStrict_UnknownSettingInEveryBlock(t *testing.T) {
 			if got := cfg.UnknownSettings(); !reflect.DeepEqual(got, want) {
 				t.Errorf("UnknownSettings = %v, want %v", got, want)
 			}
-			if w := cfg.Warnings(); len(w) != 1 || !strings.Contains(w[0], path+" (line ") {
+			if w := cfg.Warnings(); !slices.ContainsFunc(w, func(line string) bool { return strings.Contains(line, path+" (line ") }) {
 				t.Errorf("warnings %q do not name %s", w, path)
 			}
 		})

@@ -111,7 +111,6 @@ routes:
     overload:                    # used by sticky_least_loaded to bail off pin
       max_concurrency: 4         # match backend's --max-num-seqs
       kv_cache_pct: 0.85
-      stale_metrics_action: pin  # pin | bail — when metrics > stale_threshold
     health_check:
       path: /v1/models
       interval_seconds: 10
@@ -352,12 +351,8 @@ func selectBackend(req Request, route Route) (*Backend, error) {
 func isOverloaded(b *BackendState, o Overload) bool {
     // Capacity: composite of scraped metrics, in-flight, and stalled requests
     if !b.MetricsAvailable || time.Since(b.LastMetricsUpdate) > cfg.StaleThreshold {
-        // Metrics stale or disabled. Use action policy.
-        switch o.StaleMetricsAction {
-        case "pin":   return false                           // trust the pin
-        case "bail":  return b.InFlight.Load() >= o.MaxConcurrency
-        default:      return false
-        }
+        // Metrics stale or disabled: only the local count.
+        return b.InFlight.Load() >= o.MaxConcurrency
     }
     return b.RunningReqs >= o.MaxConcurrency ||
            b.KVCachePct  >= o.KVCachePct
@@ -409,7 +404,7 @@ Disabled by default. Each group must explicitly configure its probes. Independen
 
 ### 2. Quality (rolling window)
 
-Tracks request outcomes over a rolling window (configurable: multiplier-based or fixed-duration). Records dispatched, completed, success, failure, timeout, and stalled counts. Penalizes backends with degraded outcome ratios in the composite load score.
+Tracks request outcomes over a rolling window (configurable: a multiple of the backend's timeout, or a fixed duration). Records completed, success and timeout counts in the window, and the requests that have not completed yet. Penalizes backends with degraded outcome ratios in the composite load score.
 
 ### 3. Capacity (composite score)
 
@@ -426,7 +421,7 @@ A `retry_delay_seconds` (default 30s) prevents hammering a dead backend with rap
 
 ### Metrics retry
 
-If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). When it becomes available, the proxy transitions to scraping, every `metrics_scrape.interval_seconds` — no restart required.
+If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and retries `/metrics`: `startup_retries` times (default 3), `startup_backoff_seconds` apart (default 5), and then every `retry_interval_seconds` (default 120). When it becomes available, the proxy transitions to scraping, every `metrics_scrape.interval_seconds` — no restart required.
 
 ## Metrics scraping (when enabled)
 
@@ -650,7 +645,6 @@ These let the operator see how often defenders fire without scraping logs.
 - Probe `/metrics` on startup + SIGHUP per backend
 - Background scrape loop, parse vLLM and SGLang Prometheus formats
 - Switch `pickLeastLoaded` and `isOverloaded` to use scraped metrics
-- `stale_metrics_action` config
 - Startup probe with retry budget (3 retries, 5s backoff)
 - Health-only fallback mode with periodic metrics retry (every 120s)
 
@@ -728,7 +722,6 @@ routes:
     overload:
       max_concurrency: 4
       kv_cache_pct: 0.85
-      stale_metrics_action: pin
     health_check:
       # Used only for backends WITHOUT working /metrics. When metrics
       # scraping is enabled and the capability probe succeeded, the

@@ -356,7 +356,7 @@ func TestSchema_InheritanceAgreesWithTheGetters(t *testing.T) {
 		c := mustParse(t, doc)
 		r, b, g := &c.Routes[0], &c.Backends[0], c.Groups["g"]
 		return []any{c.ShouldDropEmptyContent(r, b), c.GetZeroContentDetection(r), c.GetStreamLoopDetection(r),
-			c.GetMetricsConfig(g), c.GetFlowTracking(g), c.GetRecovery(g)}
+			c.GetMetricsConfig(g), c.GetFlowTracking(g), c.GetRecovery(g), c.GetAliveConfig(g).UnhealthyAfter}
 	}
 	n := 0
 	scalars(t, func(t *testing.T, s Setting) {
@@ -512,6 +512,32 @@ func TestSchema_StatesTheDifferencesBetweenBuilds(t *testing.T) {
 	plain := mustParse(t, docWith(t, "server.allow_plaintext", true))
 	if s := settingAt(t, "server.allow_plaintext"); s.NoEffect != (plain.ValidateListenPolicy() != nil) {
 		t.Errorf("allow_plaintext: no_effect = %v", s.NoEffect)
+	}
+}
+
+// A file that sets something without effect in every build gets a notice.
+func TestSchema_NoticeForSettingsWithoutEffect(t *testing.T) {
+	hardened := schemaFor(true).Settings
+	n := 0
+	for i, s := range schemaFor(false).Settings {
+		if !s.NoEffect || !hardened[i].NoEffect || s.Type == TypeObject {
+			continue
+		}
+		n++
+		value := another(s)
+		if s.Type == TypeAny {
+			value = map[string]any{"enabled": true}
+		}
+		c := mustParse(t, docWith(t, s.Path, value))
+		if len(c.Warnings())+len(c.Deprecations()) != 1 {
+			t.Errorf("%s: warnings %q, deprecations %q", s.Path, c.Warnings(), c.Deprecations())
+		}
+	}
+	if n < 5 {
+		t.Errorf("only %d settings without effect", n)
+	}
+	if c := mustParse(t, docWith(t, "server.port", 1)); len(c.Warnings()) != 0 {
+		t.Errorf("warnings without a cause: %q", c.Warnings())
 	}
 }
 

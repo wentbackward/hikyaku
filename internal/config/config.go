@@ -4,6 +4,7 @@ package config
 
 import (
 	"crypto/tls"
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -217,7 +218,7 @@ type Route struct {
 	Backend          string                 `yaml:"backend"`
 	BackendGroup     string                 `yaml:"backend_group"` // LB group reference; mutually exclusive with backend:
 	RealModel        string                 `yaml:"real_model"`
-	ContextLength    int                    `yaml:"context_length"` // overrides upstream value in /v1/models; 0 = pass through
+	ContextLength    int                    `yaml:"context_length"` // shown in /v1/models; 0 = not shown
 	Defaults         map[string]interface{} `yaml:"defaults"`
 	Clamp            map[string]interface{} `yaml:"clamp"`
 	AutoRoute        *AutoRoute             `yaml:"auto_route"`
@@ -375,6 +376,7 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 		return nil, errorf("parse config: %w", yamlError{err})
 	}
 
+	warnWithoutEffect(&cfg) // before the defaults: about what the file sets
 	applyDefaults(&cfg, set)
 
 	if err := validate(&cfg); err != nil {
@@ -420,6 +422,21 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 	}
 
 	return &cfg, nil
+}
+
+// warnWithoutEffect adds a warning for each place that sets something the proxy
+// does not use, and that has no better notice.
+func warnWithoutEffect(cfg *Config) {
+	for i := range cfg.Backends {
+		if d := cfg.Backends[i].Defenders; d != nil && d.ZeroContentDetection != nil {
+			cfg.warnings = append(cfg.warnings, fmt.Sprintf("backend %q: defenders has no effect on a backend; set it on a route, or for all routes", cfg.Backends[i].ID))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Groups)) {
+		if g := cfg.Groups[name]; g != nil && g.Overload.StaleMetricsAction != "" {
+			cfg.warnings = append(cfg.warnings, fmt.Sprintf("group %q: overload.stale_metrics_action has no effect; metrics older than stale_threshold_seconds are never used", name))
+		}
+	}
 }
 
 // normalizeMapToList converts map-formatted YAML blocks to list format.
@@ -978,7 +995,7 @@ type LoadBalancingConfig struct {
 type AliveConfig struct {
 	Enabled         string       `yaml:"enabled"`          // true | false (default: true)
 	IntervalSeconds int          `yaml:"interval_seconds"` // default: 60
-	UnhealthyAfter  int          `yaml:"unhealthy_after"`  // default: 3
+	UnhealthyAfter  int          `yaml:"unhealthy_after"`  // default: health_check.unhealthy_after
 	Probes          []AliveProbe `yaml:"probes"`
 }
 
@@ -1017,6 +1034,9 @@ func (c *Config) GetAliveConfig(group *GroupConfig) AliveConfig {
 	cfg := AliveConfig{
 		IntervalSeconds: 60,
 		UnhealthyAfter:  3,
+	}
+	if group.HealthCheck.UnhealthyAfter > 0 {
+		cfg.UnhealthyAfter = group.HealthCheck.UnhealthyAfter
 	}
 
 	// Per-group override
@@ -1164,20 +1184,12 @@ func (c *Config) GetRecovery(group *GroupConfig) RecoveryConfig {
 	return cfg
 }
 
-// GetFlowWindowDuration returns the flow tracking window duration in seconds.
-func (c *Config) GetFlowWindowDuration(group *GroupConfig) int {
+// GetFlowWindowDuration returns the flow tracking window, in seconds, of a
+// backend with the given timeout.
+func (c *Config) GetFlowWindowDuration(group *GroupConfig, timeoutSeconds int) int {
 	ft := c.GetFlowTracking(group)
-	switch ft.WindowMode {
-	case "fixed":
-		if ft.WindowFixedSec > 0 {
-			return ft.WindowFixedSec
-		}
-		return 300
-	case "multiplier":
-		// For multiplier mode, we need the request timeout to calculate
-		// Return a reasonable default; actual calculation happens at runtime
-		return int(ft.WindowMultiplier * 300) // placeholder; real calc in balancer
-	default:
-		return 300
+	if ft.WindowMode == "fixed" {
+		return ft.WindowFixedSec
 	}
+	return int(ft.WindowMultiplier * float64(timeoutSeconds))
 }

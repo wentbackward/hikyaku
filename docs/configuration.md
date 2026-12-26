@@ -297,6 +297,7 @@ routes:
   - virtual_model: my-fast
     backend: my-vllm
     real_model: "Qwen/Qwen3.5-9B"
+    context_length: 131072        # shown in /v1/models; default: not shown
     defaults:
       temperature: 0.7
       max_tokens: 4096
@@ -526,8 +527,14 @@ Alive probes are configured per-group (see below) and are disabled by default.
 ```yaml
 load_balancing:
   metrics:
-    retry_interval_seconds: 120
+    startup_retries: 3           # attempts after a failed first one ...
+    startup_backoff_seconds: 5   # ... and the seconds between them
+    retry_interval_seconds: 120  # then one attempt every so often
     scrape_timeout_seconds: 3
+  flow_tracking:                 # how long failures and timeouts count against a backend
+    window_mode: multiplier      # multiplier | fixed
+    window_multiplier: 2.0       # times the backend's timeout_seconds
+    window_fixed_seconds: 300    # with window_mode: fixed
   recovery:
     retry_delay_seconds: 30
     ramp_up_seconds: 60
@@ -720,7 +727,7 @@ Defenders are configured at the top level (not under `server:`) — see
 
 #### Metrics retry
 
-If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and periodically retries `/metrics` (default every 120s). This needs health checks on: with `health_check.enabled: false`, a failed first scrape is not retried. When it becomes available, the proxy transitions to scraping, every `metrics_scrape.interval_seconds` — no restart required.
+If `/metrics` is unavailable at startup, the proxy falls back to health-only mode and retries `/metrics`: `startup_retries` times (default 3), `startup_backoff_seconds` apart (default 5), and then every `retry_interval_seconds` (default 120). This needs health checks on: with `health_check.enabled: false`, a failed first scrape is not retried. When it becomes available, the proxy transitions to scraping, every `metrics_scrape.interval_seconds` — no restart required.
 
 ### Request defenders
 
@@ -949,7 +956,7 @@ The proxy serves the following endpoints, all using the same reverse-proxy pipel
 | `/v1/completions` | OpenAI | `openai`-type backends (code completion / FIM) |
 | `/v1/embeddings` | OpenAI | `openai`-type backends (embedding models) |
 | `/v1/messages` | Anthropic | `anthropic`-type backends |
-| `/v1/models` | OpenAI | Lists virtual models from routes |
+| `/v1/models` | OpenAI | Lists virtual models from routes, each with the `context_length` its route sets |
 | `/health` | — | Health check (unauthenticated) |
 
 Each endpoint forwards requests in the client's format — no protocol translation. A request to `/v1/chat/completions` must route to an `openai`-type backend; `/v1/messages` must route to an `anthropic`-type backend.

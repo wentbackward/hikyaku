@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -209,5 +210,76 @@ func TestStrategies_FollowTheOrderOfTheBackends(t *testing.T) {
 		if got.String() != want {
 			t.Errorf("%s took %s, want %s", strategy, got.String(), want)
 		}
+	}
+}
+
+// Failures count against a backend for the flow_tracking window, and no longer.
+func TestFlowTracking_ForgetsWhatIsOlderThanTheWindow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		flow   string
+		window time.Duration
+	}{
+		"fixed":      {`flow_tracking: {window_mode: fixed, window_fixed_seconds: 60}`, time.Minute},
+		"multiplier": {`flow_tracking: {window_multiplier: 0.5}`, 150 * time.Second}, // of the backend's 300 s
+		"default":    {``, 10 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := New(twoBackends(t, `strategy: least_loaded, health_check: {enabled: "false"}, monitoring: {`+tc.flow+`}`))
+				defer b.Stop()
+				for _, st := range b.groups["g"].States {
+					st.InFlight.Add(1)
+				}
+				b.groups["g"].States["b"].InFlight.Add(1)
+				b.Dispatch("a")
+				b.Complete("a", false, false, 0)
+
+				time.Sleep(tc.window * 9 / 10)
+				if got := selected(t, b, ""); got != "b" {
+					t.Errorf("within the window: %s, want b: a failed", got)
+				}
+				time.Sleep(tc.window * 2 / 10)
+				if got := selected(t, b, ""); got != "a" {
+					t.Errorf("after the window: %s, want a, which has less load", got)
+				}
+			})
+		})
+	}
+}
+
+// Metrics that cannot be read at the start are tried again startup_retries
+// times, startup_backoff_seconds apart, then every retry_interval_seconds.
+func TestStartupRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := &fakeBackends{}
+		rt.set("a.invalid/metrics", true)
+		start := time.Now()
+		b := New(twoBackends(t, `metrics_scrape: {enabled: auto}, monitoring: {metrics: {startup_retries: 2, startup_backoff_seconds: 7, retry_interval_seconds: 100}}`), WithTransport(rt))
+		defer b.Stop()
+		time.Sleep(220 * time.Second)
+		synctest.Wait()
+		if got, want := rt.callsTo("a.invalid/metrics", start), []int{0, 7, 14, 114, 214}; !slices.Equal(got, want) {
+			t.Errorf("tried at %v s, want %v", got, want)
+		}
+	})
+}
+
+// Alive checks have their own unhealthy_after; without it that of health_check
+// counts.
+func TestAliveUnhealthyAfter(t *testing.T) {
+	for own, want := range map[string]int{"unhealthy_after: 2,": 2, "": 4} {
+		synctest.Test(t, func(t *testing.T) {
+			rt := &fakeBackends{}
+			rt.set("a.invalid", true)
+			b := New(twoBackends(t, `health_check: {enabled: "false", unhealthy_after: 4}, monitoring: {alive: {`+own+` interval_seconds: 10, probes: [{type: http_get}]}}`), WithTransport(rt))
+			defer b.Stop()
+			for failed := 1; failed <= want; failed++ {
+				synctest.Wait()
+				if healthy := b.IsBackendHealthy("a"); healthy != (failed < want) {
+					t.Errorf("%q: healthy = %v after %d failed checks", own, healthy, failed)
+				}
+				time.Sleep(10 * time.Second)
+			}
+		})
 	}
 }

@@ -166,25 +166,25 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `metrics` | block |  |  | yes | Reading the backends' own metrics. |
-| `flow_tracking` | block |  |  | yes | The time window for statistics on requests. |
+| `flow_tracking` | block |  |  | yes | The time window in which failed requests and timeouts count against a backend when the least loaded one is chosen. |
 | `recovery` | block |  |  | yes | How a failed backend comes back. |
 
 ## `load_balancing.metrics`
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
-| `startup_retries` | integer | `3` | 0 or more; 0 is unset | yes | Has no effect. |
-| `startup_backoff_seconds` | integer | `5` | 0 or more; 0 is unset | yes | Has no effect. |
-| `retry_interval_seconds` | integer | `120` | 0 or more; 0 is unset | yes | Seconds between new attempts when a backend's metrics could not be read at startup. |
+| `startup_retries` | integer | `3` | 0 or more; 0 is unset | yes | Attempts to read a backend's metrics, after a first one at startup that failed, before retry_interval_seconds counts. |
+| `startup_backoff_seconds` | integer | `5` | 0 or more; 0 is unset | yes | Seconds between those attempts. |
+| `retry_interval_seconds` | integer | `120` | 0 or more; 0 is unset | yes | Seconds between the attempts after those, for as long as the metrics cannot be read. There are attempts only while health_check is on. |
 | `scrape_timeout_seconds` | integer | `3` | 0 or more; 0 is unset | yes | Timeout in seconds of those attempts and of the reads after one succeeds. |
 
 ## `load_balancing.flow_tracking`
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
-| `window_mode` | string | `multiplier` | `multiplier`, `fixed` | yes | Has no effect. |
-| `window_multiplier` | number | `2` | 0 or more; 0 is unset | yes | Has no effect. |
-| `window_fixed_seconds` | integer | `300` | 0 or more; 0 is unset | yes | Has no effect. |
+| `window_mode` | string | `multiplier` | `multiplier`, `fixed` | yes | Length of the window: multiplier for a multiple of the backend's timeout_seconds, fixed for window_fixed_seconds. Any other value counts as multiplier. |
+| `window_multiplier` | number | `2` | 0 or more; 0 is unset | yes | The window as a multiple of timeout_seconds. |
+| `window_fixed_seconds` | integer | `300` | 0 or more; 0 is unset | yes | The window in seconds, in the mode fixed. |
 
 ## `load_balancing.recovery`
 
@@ -247,7 +247,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `backend` | string |  | a backend; *checked* | yes | Backend that serves the route. |
 | `backend_group` | string |  | a group | yes | Group that serves the route, instead of one backend. |
 | `real_model` | string | virtual_model |  | yes | Model name sent to the backend. |
-| `context_length` | integer | `0` | 0 or more | yes | Has no effect: the model list does not show it. |
+| `context_length` | integer | `0` | 0 or more | yes | Context length in tokens that /v1/models shows for the route. 0 shows none. |
 | `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. |
 | `clamp` | map of any value |  |  | yes | Request parameters that replace what the caller sends. |
 | `auto_route` | block |  |  | yes | Picks one of two other routes by the content of the request. This route's other settings are then not used. |
@@ -360,7 +360,7 @@ Every setting, generated from the code that loads it. How to use them is in
 |---|---|---|---|---|---|
 | `max_concurrency` | integer | `0` | 0 or more | yes | Requests at the same time from which a backend counts as busy. 0 is no limit. |
 | `kv_cache_pct` | number | `0` | 0 to 1 | yes | Share of its KV cache in use, from 0 to 1, from which a backend counts as busy. 0 turns it off. Needs metrics_scrape. |
-| `stale_metrics_action` | string | `pin` | `pin`, `bail` | yes | Has no effect. |
+| `stale_metrics_action` | string | `pin` | `pin`, `bail` | yes | Has no effect: metrics older than stale_threshold_seconds are never used. |
 
 ## `groups.*.health_check`
 
@@ -387,7 +387,7 @@ Every setting, generated from the code that loads it. How to use them is in
 |---|---|---|---|---|---|
 | `alive` | block |  |  | yes | Extra checks that a backend works. It is alive when any of the probes succeeds. |
 | `metrics` | block |  |  | yes | Reading the backends' own metrics. |
-| `flow_tracking` | block |  |  | yes | The time window for statistics on requests. |
+| `flow_tracking` | block |  |  | yes | The time window in which failed requests and timeouts count against a backend when the least loaded one is chosen. |
 | `recovery` | block |  |  | yes | How a failed backend comes back. |
 
 ## `groups.*.monitoring.alive`
@@ -396,7 +396,7 @@ Every setting, generated from the code that loads it. How to use them is in
 |---|---|---|---|---|---|
 | `enabled` | string | `true` | `true`, `false` | yes | Written as true or false. false keeps the probes but does not run them. |
 | `interval_seconds` | integer | `60` | 0 or more; 0 is unset | yes | Seconds between checks. |
-| `unhealthy_after` | integer | `3` | 0 or more; 0 is unset | yes | Has no effect: health_check.unhealthy_after counts for these checks too. |
+| `unhealthy_after` | integer | from `groups.*.health_check.unhealthy_after` | 0 or more; 0 is unset | yes | Failed checks in a row after which a backend is unhealthy. |
 | `probes` | list of blocks |  |  | yes | The checks to run. Without any, there are no alive checks. |
 
 ## `groups.*.monitoring.alive.probes[]`
@@ -411,18 +411,18 @@ Every setting, generated from the code that loads it. How to use them is in
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
-| `startup_retries` | integer | from `load_balancing.metrics.startup_retries` | 0 or more; 0 is unset | yes | Has no effect. |
-| `startup_backoff_seconds` | integer | from `load_balancing.metrics.startup_backoff_seconds` | 0 or more; 0 is unset | yes | Has no effect. |
-| `retry_interval_seconds` | integer | from `load_balancing.metrics.retry_interval_seconds` | 0 or more; 0 is unset | yes | Seconds between new attempts when a backend's metrics could not be read at startup. |
+| `startup_retries` | integer | from `load_balancing.metrics.startup_retries` | 0 or more; 0 is unset | yes | Attempts to read a backend's metrics, after a first one at startup that failed, before retry_interval_seconds counts. |
+| `startup_backoff_seconds` | integer | from `load_balancing.metrics.startup_backoff_seconds` | 0 or more; 0 is unset | yes | Seconds between those attempts. |
+| `retry_interval_seconds` | integer | from `load_balancing.metrics.retry_interval_seconds` | 0 or more; 0 is unset | yes | Seconds between the attempts after those, for as long as the metrics cannot be read. There are attempts only while health_check is on. |
 | `scrape_timeout_seconds` | integer | from `load_balancing.metrics.scrape_timeout_seconds` | 0 or more; 0 is unset | yes | Timeout in seconds of those attempts and of the reads after one succeeds. |
 
 ## `groups.*.monitoring.flow_tracking`
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
-| `window_mode` | string | from `load_balancing.flow_tracking.window_mode` | `multiplier`, `fixed` | yes | Has no effect. |
-| `window_multiplier` | number | from `load_balancing.flow_tracking.window_multiplier` | 0 or more; 0 is unset | yes | Has no effect. |
-| `window_fixed_seconds` | integer | from `load_balancing.flow_tracking.window_fixed_seconds` | 0 or more; 0 is unset | yes | Has no effect. |
+| `window_mode` | string | from `load_balancing.flow_tracking.window_mode` | `multiplier`, `fixed` | yes | Length of the window: multiplier for a multiple of the backend's timeout_seconds, fixed for window_fixed_seconds. Any other value counts as multiplier. |
+| `window_multiplier` | number | from `load_balancing.flow_tracking.window_multiplier` | 0 or more; 0 is unset | yes | The window as a multiple of timeout_seconds. |
+| `window_fixed_seconds` | integer | from `load_balancing.flow_tracking.window_fixed_seconds` | 0 or more; 0 is unset | yes | The window in seconds, in the mode fixed. |
 
 ## `groups.*.monitoring.recovery`
 

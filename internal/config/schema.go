@@ -354,6 +354,7 @@ var inheritance = []struct{ path, from string }{
 	{"routes[].drop_empty_content", "backends[].drop_empty_content"},
 	{"backends[].drop_empty_content", "server.drop_empty_content"},
 	{"routes[].defenders", "defenders"},
+	{"groups.*.monitoring.alive.unhealthy_after", "groups.*.health_check.unhealthy_after"},
 	{"groups.*.monitoring.metrics", "load_balancing.metrics"},
 	{"groups.*.monitoring.flow_tracking", "load_balancing.flow_tracking"},
 	{"groups.*.monitoring.recovery", "load_balancing.recovery"},
