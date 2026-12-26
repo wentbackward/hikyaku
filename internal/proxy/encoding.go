@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -50,6 +51,20 @@ func (e errUnreadableEncoding) Error() string {
 		c = c[:maxCodingInError] + "..."
 	}
 	return fmt.Sprintf("upstream answered in content encoding %q, which the proxy cannot read", c)
+}
+
+// isUndecodable reports whether err says that a response cannot be decoded: it
+// has a coding the proxy cannot read, or its bytes are not of the coding it
+// names. One that only stops too early was cut off, and is not meant.
+func isUndecodable(err error) bool {
+	var coding errUnreadableEncoding
+	var corrupt flate.CorruptInputError
+	if errors.As(err, &coding) || errors.As(err, &corrupt) {
+		return true
+	}
+	return slices.ContainsFunc([]error{
+		gzip.ErrHeader, gzip.ErrChecksum, zlib.ErrHeader, zlib.ErrChecksum, zlib.ErrDictionary,
+	}, func(e error) bool { return errors.Is(err, e) })
 }
 
 // decodeUpstreamBody makes resp.Body plain bytes. A gzip (x-gzip) or deflate

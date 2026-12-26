@@ -207,6 +207,8 @@ Every setting, generated from the code that loads it. How to use them is in
 | `group` | string |  | a group | yes | Group the backend belongs to. |
 | `timeout_seconds` | integer | `300` | 0 or more; 0 is unset | yes | Seconds without a byte of the answer, once it has begun, after which the request is ended. |
 | `max_concurrency` | integer | `0` | 0 or more | yes | Most requests at the same time; further ones wait. 0 is no limit. |
+| `finish_abandoned_seconds` | integer | `300` | 0 or more; *checked* | yes | Seconds an answer that is no stream is read on after its caller left, so that its tokens are counted. 0 closes the request at once and estimates them. |
+| `finish_abandoned_stream_seconds` | integer | `2` | 0 or more; *checked* | yes | The same for a stream. |
 | `skip_probe` | boolean | `false` |  | yes | Skip the request to /models at startup and on reload, for providers that do not offer it. |
 | `default` | boolean | `false` |  | yes | The backend for unknown models when server.passthrough_unrouted is on. Without one it is the first backend. |
 | `ports` | list of integer, or one port, or a range "4000-4002" |  | 1 to 65535 | yes | Turns this entry into one backend per port, with {port} in id and base_url replaced. |

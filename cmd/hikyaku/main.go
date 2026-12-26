@@ -86,6 +86,7 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 		TLSConfig:    serverTLSConfig(cfg), // the floor of server.min_tls_version
 	}
+	proxyServer.RegisterOnShutdown(srv.EndAbandoned)
 
 	// ── Metrics server ─────────────────────────────────────────────────────
 	var metricsServer *http.Server

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -818,28 +819,26 @@ func TestStreamLoopSSE_AbortClosesOnlyOpenChoices(t *testing.T) {
 }
 
 func TestStreamLoopEndReasonClassification(t *testing.T) {
-	live := context.Background()
-	gone, cancel := context.WithCancel(context.Background())
-	cancel()
+	const gone = EndClientDisconnect
 	trip := &loopTrip{channel: loopContent}
 	cases := []struct {
 		trip *loopTrip
 		err  error
-		ctx  context.Context
+		left EndReason
 		want EndReason
 	}{
-		{trip, nil, live, EndStreamLoopAbort},
+		{trip, nil, "", EndStreamLoopAbort},
 		{trip, io.EOF, gone, EndStreamLoopAbort},
-		{nil, io.EOF, live, EndComplete},
-		{nil, io.EOF, gone, EndComplete},
+		{nil, io.EOF, "", EndComplete},
 		{nil, context.Canceled, gone, EndClientDisconnect},
 		{nil, nil, gone, EndClientDisconnect},
-		{nil, nil, live, EndClientDisconnect}, // copy stopped: client write failed
-		{nil, io.ErrUnexpectedEOF, live, EndUpstreamError},
-		{nil, fmt.Errorf("backend idle timeout (1s)"), live, EndUpstreamError},
+		{nil, nil, "", EndClientDisconnect}, // copy stopped: client write failed
+		{nil, io.ErrUnexpectedEOF, "", EndUpstreamError},
+		{nil, idleTimeoutError{time.Second}, "", EndUpstreamTimeout},
+		{nil, gzip.ErrChecksum, "", EndUndecodable},
 	}
 	for i, c := range cases {
-		if got := streamEndReason(c.trip, c.err, c.ctx); got != c.want {
+		if got := streamEndReason(c.trip, c.err, c.left); got != c.want {
 			t.Errorf("case %d: got %q, want %q", i, got, c.want)
 		}
 	}

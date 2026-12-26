@@ -348,10 +348,8 @@ func TestEncoding_UnreadableCodingIsBadGateway(t *testing.T) {
 				if strings.Contains(body, "opaque-brotli-bytes") {
 					t.Error("the unreadable upstream body reached the client")
 				}
-				select {
-				case ev := <-events:
-					t.Errorf("usage event for an unforwarded response: %+v", ev)
-				default:
+				if ev := nextUsage(t, events); ev.EndReason != EndUndecodable || ev.UsageSource != UsageEstimated {
+					t.Errorf("usage event: end %q, usage %s", ev.EndReason, ev.UsageSource)
 				}
 			})
 		}
@@ -374,10 +372,8 @@ func TestEncoding_CorruptGzipIsBadGateway(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status %d, want 502: %q", resp.StatusCode, body)
 	}
-	select {
-	case ev := <-events:
-		t.Errorf("usage event for an unforwarded response: %+v", ev)
-	default:
+	if ev := nextUsage(t, events); ev.EndReason != EndUndecodable || ev.UsageSource != UsageEstimated {
+		t.Errorf("usage event: end %q, usage %s", ev.EndReason, ev.UsageSource)
 	}
 }
 
@@ -499,9 +495,10 @@ func TestEncoding_BrokenGzipStreamEndsAsUpstreamError(t *testing.T) {
 		body                 []byte
 		prompt, completion   int64
 		wantPayloadDelivered bool
+		end                  EndReason
 	}{
-		{name: "truncated", body: truncated, prompt: 11, completion: 7, wantPayloadDelivered: true},
-		{name: "not-gzip", body: []byte("this is not a gzip stream")},
+		{name: "truncated", body: truncated, prompt: 11, completion: 7, wantPayloadDelivered: true, end: EndUpstreamError},
+		{name: "not-gzip", body: []byte("this is not a gzip stream"), end: EndUndecodable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -536,8 +533,8 @@ func TestEncoding_BrokenGzipStreamEndsAsUpstreamError(t *testing.T) {
 				// a timer, so the connection can close before it is sent.
 			}
 			ev := nextUsage(t, events)
-			if ev.EndReason != EndUpstreamError {
-				t.Errorf("EndReason = %q, want %q", ev.EndReason, EndUpstreamError)
+			if ev.EndReason != tc.end {
+				t.Errorf("EndReason = %q, want %q", ev.EndReason, tc.end)
 			}
 			if ev.PromptTokens != tc.prompt || ev.CompletionTokens != tc.completion {
 				t.Errorf("usage = %d/%d, want %d/%d", ev.PromptTokens, ev.CompletionTokens, tc.prompt, tc.completion)

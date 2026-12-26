@@ -163,6 +163,8 @@ backends:
     base_url: %q
     group: g
     timeout_seconds: %d
+    finish_abandoned_seconds: 0
+    finish_abandoned_stream_seconds: 0
 groups:
   g:
     %s
@@ -443,37 +445,41 @@ func TestStreamHealth_CleanEndCountsAsSuccess(t *testing.T) {
 	}
 }
 
-// classifyStreamEnd decides by the end reason and the error's identity: no
+// classifyStreamEnd decides by the error's identity: no
 // error text is consulted, and a wrapped error classifies as its cause.
 func TestClassifyStreamEnd(t *testing.T) {
 	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
 	deadline := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	const live, cut = false, true
 	cases := []struct {
 		name    string
-		end     EndReason
+		cut     bool
 		readErr error
 		want    backendOutcome
 	}{
-		{"clean end", EndComplete, io.EOF, outcomeSuccess},
-		{"stream loop abort", EndStreamLoopAbort, nil, outcomeSuccess},
-		{"over a cap", EndResponseTooLarge, &responseTooLargeError{limit: limitLine, max: mib}, outcomeFailure},
-		{"connection reset", EndUpstreamError, reset, outcomeFailure},
-		{"wrapped reset", EndUpstreamError, fmt.Errorf("copy: %w", reset), outcomeFailure},
-		{"truncated body", EndUpstreamError, io.ErrUnexpectedEOF, outcomeFailure},
-		{"tls alert", EndUpstreamError, tls.AlertError(20), outcomeFailure},
-		{"idle timeout", EndUpstreamError, idleTimeoutError{time.Second}, outcomeNeutral},
-		{"wrapped idle timeout", EndUpstreamError, fmt.Errorf("read: %w", idleTimeoutError{time.Second}), outcomeNeutral},
-		{"network deadline", EndUpstreamError, deadline, outcomeNeutral},
-		{"context deadline", EndUpstreamError, context.DeadlineExceeded, outcomeNeutral},
-		{"client went away", EndClientDisconnect, context.Canceled, outcomeNeutral},
-		{"client write failed", EndClientDisconnect, nil, outcomeNeutral},
+		{"clean end", live, io.EOF, outcomeSuccess},
+		{"clean end, just before the proxy cut it off", cut, io.EOF, outcomeSuccess},
+		{"over a cap", live, &responseTooLargeError{limit: limitLine, max: mib}, outcomeFailure},
+		{"connection reset", live, reset, outcomeFailure},
+		{"wrapped reset", live, fmt.Errorf("copy: %w", reset), outcomeFailure},
+		{"truncated body", live, io.ErrUnexpectedEOF, outcomeFailure},
+		{"tls alert", live, tls.AlertError(20), outcomeFailure},
+		{"idle timeout", live, idleTimeoutError{time.Second}, outcomeTimeout},
+		{"wrapped idle timeout", live, fmt.Errorf("read: %w", idleTimeoutError{time.Second}), outcomeTimeout},
+		{"network deadline", live, deadline, outcomeTimeout},
+		{"context deadline", live, context.DeadlineExceeded, outcomeTimeout},
+		{"client went away", cut, context.Canceled, outcomeNeutral},
+		{"client write failed", live, nil, outcomeNeutral},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := classifyStreamEnd(c.end, c.readErr); got != c.want {
-				t.Errorf("classifyStreamEnd(%s, %v) = %d, want %d", c.end, c.readErr, got, c.want)
+			if got := classifyStreamEnd(false, c.readErr, c.cut); got != c.want {
+				t.Errorf("classifyStreamEnd(%v, cut %v) = %d, want %d", c.readErr, c.cut, got, c.want)
 			}
 		})
+	}
+	if got := classifyStreamEnd(true, nil, false); got != outcomeSuccess {
+		t.Errorf("a stream loop abort counts as %d, want a success", got)
 	}
 }
 
@@ -608,32 +614,32 @@ func TestIsTimeoutErr(t *testing.T) {
 }
 
 // classifyErrorResponse (the 502 path): a cap hit is a failure even when the
-// client has gone too; a client that went away and a timeout are neutral;
-// any other error is a connection error, a failure.
+// proxy cut the request off too; a request that was cut off is neutral, and a
+// timeout a timeout; any other error is a connection error, a failure.
 func TestClassifyErrorResponse(t *testing.T) {
-	const live, gone = false, true
+	const live, cut = false, true
 	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
 	capErr := &responseTooLargeError{limit: limitBody, max: mib}
 	cases := []struct {
 		name string
 		err  error
-		gone bool
+		cut  bool
 		want backendOutcome
 	}{
 		{"connection reset", reset, live, outcomeFailure},
 		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, live, outcomeFailure},
 		{"truncated body", io.ErrUnexpectedEOF, live, outcomeFailure},
 		{"over the body cap", capErr, live, outcomeFailure},
-		{"over the body cap, client gone", fmt.Errorf("read: %w", capErr), gone, outcomeFailure},
-		{"client canceled", context.Canceled, gone, outcomeNeutral},
-		{"reset after the client went away", reset, gone, outcomeNeutral},
-		{"idle timeout", idleTimeoutError{time.Second}, live, outcomeNeutral},
-		{"network deadline", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeNeutral},
-		{"dial timeout", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeNeutral},
+		{"over the body cap, client gone", fmt.Errorf("read: %w", capErr), cut, outcomeFailure},
+		{"client canceled", context.Canceled, cut, outcomeNeutral},
+		{"reset after the proxy cut it off", reset, cut, outcomeNeutral},
+		{"idle timeout", idleTimeoutError{time.Second}, live, outcomeTimeout},
+		{"network deadline", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeTimeout},
+		{"dial timeout", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, live, outcomeTimeout},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := classifyErrorResponse(c.err, c.gone); got != c.want {
+			if got := classifyErrorResponse(c.err, c.cut); got != c.want {
 				t.Errorf("classifyErrorResponse(%v) = %d, want %d", c.err, got, c.want)
 			}
 		})
@@ -708,39 +714,25 @@ func TestStreamHealth_ClientWriteFailedDoesNotCount(t *testing.T) {
 	}
 }
 
-// The stream's end reason, then its outcome, when the client goes away at the
-// same time as something else happens: the order of streamEndReason decides.
-// A cap hit stays the backend's failure; an upstream error seen after the
-// client went away is not held against the backend. (End to end, nothing
-// observable lies between the cap read and the stream's close where a test
-// could cancel the request, so the ordering is pinned here.)
+// The stream's end reason when the client has left as something else happens. A
+// cap hit is the backend's failure all the same.
 func TestStreamEndReason_ClientGoneRaces(t *testing.T) {
-	gone, cancel := context.WithCancel(context.Background())
-	cancel()
 	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
-	cases := []struct {
+	for _, c := range []struct {
 		name    string
 		readErr error
-		ctx     context.Context
-		end     EndReason
-		want    backendOutcome
+		left    EndReason
+		want    EndReason
 	}{
-		{"cap hit, client gone", &responseTooLargeError{limit: limitLine, max: mib}, gone, EndResponseTooLarge, outcomeFailure},
-		{"reset, client gone", reset, gone, EndClientDisconnect, outcomeNeutral},
-		{"canceled read, client gone", context.Canceled, gone, EndClientDisconnect, outcomeNeutral},
-		{"clean end, client gone", io.EOF, gone, EndComplete, outcomeSuccess},
-		{"write failed, client live", nil, context.Background(), EndClientDisconnect, outcomeNeutral},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			end := streamEndReason(nil, c.readErr, c.ctx)
-			if end != c.end {
-				t.Fatalf("streamEndReason = %s, want %s", end, c.end)
-			}
-			if got := classifyStreamEnd(end, c.readErr); got != c.want {
-				t.Errorf("classifyStreamEnd(%s) = %d, want %d", end, got, c.want)
-			}
-		})
+		{"cap hit, client gone", &responseTooLargeError{limit: limitLine, max: mib}, EndClientDisconnect, EndResponseTooLarge},
+		{"reset, client gone", reset, EndClientDisconnect, EndClientDisconnect},
+		{"timeout, client gone before the answer", idleTimeoutError{time.Second}, EndClientGoneBeforeAnswer, EndClientGoneBeforeAnswer},
+		{"clean end, client gone", io.EOF, EndClientDisconnect, EndClientDisconnect},
+		{"write failed", nil, "", EndClientDisconnect},
+	} {
+		if got := streamEndReason(nil, c.readErr, c.left); got != c.want {
+			t.Errorf("%s: streamEndReason = %s, want %s", c.name, got, c.want)
+		}
 	}
 }
 

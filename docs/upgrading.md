@@ -4,6 +4,35 @@ What changes for a configuration that already loads. Every old configuration sti
 loads, with one exception: a route with a `*` in a `virtual_model` or an `alias`,
 such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 
+## After v0.5.15
+
+- **An answer is read on after its caller left**
+  ([how](configuration.md#when-a-caller-leaves)): for up to 2 seconds if it is a
+  stream, and up to 300 if not. The request to the backend was closed at once, so the
+  provider's usage, which comes last, was lost. A backend therefore works a little
+  longer on answers that nobody waits for, in slots of its `max_concurrency`. For the
+  old behaviour, on a GPU of your own for example, set
+  `finish_abandoned_seconds: 0` and `finish_abandoned_stream_seconds: 0` on the
+  backend.
+- **There is a usage event for every request that was sent to a backend.** Concerns
+  embedders. There was none when the caller left before the answer or while an answer
+  in one piece was read, nor when the backend broke off or its answer could not be
+  read. The new end reasons are `client_gone_before_answer`, `upstream_timeout` and
+  `undecodable`; the last two were `upstream_error`. `Status` is 0 when no response
+  header came.
+- **What the provider did not report is estimated**, in new fields of the usage event
+  ([which](metrics.md#usage-of-an-answer-that-is-not-read-to-its-end)). The token
+  counts there were, and the metrics, are still the provider's own.
+- **Embedders: call `Server.EndAbandoned` on shutdown**, for example with
+  `http.Server.RegisterOnShutdown`. Otherwise a shutdown waits for answers that are
+  read on. A deadline of the request's context, or a cause given to
+  `context.WithCancelCause`, still ends a request at once. A plain cancel cannot be
+  told from a caller who left.
+- **Callers who leave no longer make a backend look slow.** Each counted as a timeout
+  for `least_loaded` and `sticky_least_loaded`, so a backend with impatient callers was
+  chosen less often. The same goes for faults of the proxy itself.
+- **Every request line in the log has `end=`**, not only those of streams.
+
 ## After v0.5.14
 
 First what may need a change in your configuration or your tools, then what works

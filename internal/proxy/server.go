@@ -62,6 +62,9 @@ type Server struct {
 	captureGate   captureGate         // server-level capture filter (WithCaptureFilter); fieldless in hardened builds
 	reloadMu      sync.Mutex          // serializes Reload / ApplyConfig (balancer swap)
 	bufferedBytes atomic.Int64        // bytes currently held in proxy buffers
+
+	abandoned       abandonedRequests // requests that are read on although their caller left
+	tracedTransport atomic.Bool       // the transport reports its connections (httptrace)
 }
 
 // runtimeState is one immutable generation of the reloadable state: the
@@ -252,13 +255,19 @@ func WithTransportFactory(f TransportFactory) Option {
 	}
 }
 
-// UsageEvent describes one completed request's token usage, delivered to a
+// UsageEvent describes one request's token usage, delivered to a
 // UsageObserver. Core already computes these counts for its Prometheus metrics;
 // the observer exposes them per-request so an embedder (the pro control plane)
 // can meter usage per route and per caller. Ctx is the inbound request context,
 // so an embedder can recover values it stashed there in middleware (e.g. an
-// authenticated principal). It fires once per request on both the streaming and
-// non-streaming lanes, including error responses (with zero tokens).
+// authenticated principal); it is done when the caller has left.
+//
+// There is exactly one event for each request that was sent to a backend,
+// however it ended: with an answer, with an error response (and no tokens),
+// with a backend that broke off, or with a caller who left. A request that
+// reached no backend (refused, still waiting for a slot of max_concurrency, or
+// no connection to be had) causes none. A transport that does not report its
+// connections (net/http/httptrace) counts as having sent every request.
 type UsageEvent struct {
 	Ctx       context.Context
 	RequestID string
@@ -331,14 +340,29 @@ type UsageEvent struct {
 	// Streamed says whether the answer came as a stream. That is the provider's
 	// choice: it can differ from what the request asked for (Decision.Stream).
 	Streamed bool
+	// Status is the backend's HTTP status, 0 if it sent no response header.
 	Status   int
 	Duration time.Duration
-	// EndReason says how the response ended. Status is the upstream's HTTP
-	// status, which is 200 for every streamed response however it ended, so
-	// an aborted or cut-off stream (whose final usage chunk never arrived and
-	// whose token counts are therefore partial or zero) is distinguishable
-	// from a complete one only here. Token counts are never estimated.
+	// EndReason says how the response ended. Status is 200 for every streamed
+	// response however it ended, so an aborted or cut-off stream is
+	// distinguishable from a complete one only here.
 	EndReason EndReason
+	// UsageSource says where the usage is from. The token counts above are
+	// always the provider's own, never estimated, and partial or zero when the
+	// answer was not read to its end.
+	UsageSource UsageSource
+	// EstimatedPromptTokens and EstimatedCompletionTokens stand in for what the
+	// provider did not report because the answer was not read to its end: input
+	// only if no class of it was reported, output only if CompletionTokens is 0.
+	// So a sum of both kinds counts nothing twice. They come from counts of
+	// bytes and are rough (docs/metrics.md).
+	EstimatedPromptTokens     int64
+	EstimatedCompletionTokens int64
+	// EstimateIsLowerBound says that the true figure is probably higher: the
+	// request asked for reasoning or the answer showed some (a provider need
+	// not show all it bills), the output is unknown, or the request holds a
+	// document, a sound or a video.
+	EstimateIsLowerBound bool
 	// LoopChannel is the measured channel ("reasoning" or "content") that
 	// tripped when EndReason is EndStreamLoopAbort; empty otherwise.
 	LoopChannel string
@@ -362,18 +386,45 @@ func answeredModel(v interface{}) string {
 	return strings.Clone(s)
 }
 
-// EndReason classifies how a proxied response ended (UsageEvent.EndReason).
+// UsageSource says where the usage of a UsageEvent is from.
+type UsageSource string
+
+const (
+	// UsageReported: the provider reported it.
+	UsageReported UsageSource = "reported"
+	// UsageEstimated: the answer was not read to its end, and the input, the
+	// output or both are estimated.
+	UsageEstimated UsageSource = "estimated"
+	// UsageNone: the provider reported none, though the answer was read to its
+	// end, or it answered with an error.
+	UsageNone UsageSource = "none"
+)
+
+// EndReason classifies how a proxied response ended (UsageEvent.EndReason): why
+// the caller does not have the whole answer. The proxy may have read the rest of
+// it all the same, for its usage.
 type EndReason string
 
 const (
-	// EndComplete: the upstream response was read to its end. Every
-	// non-streamed response that reached the observer ends this way.
+	// EndComplete: the upstream response was read to its end, and the caller
+	// was there for all of it.
 	EndComplete EndReason = "complete"
-	// EndClientDisconnect: the client went away before the stream ended.
+	// EndClientDisconnect: the client went away after the backend had begun
+	// to answer and before it had the whole answer.
 	EndClientDisconnect EndReason = "client_disconnect"
-	// EndUpstreamError: reading the upstream stream failed (connection
-	// reset, truncated body, idle timeout), or a fault of the proxy ended it.
+	// EndClientGoneBeforeAnswer: the client went away before the backend
+	// sent its response header.
+	EndClientGoneBeforeAnswer EndReason = "client_gone_before_answer"
+	// EndUpstreamError: the backend broke off, before the response header or
+	// after it (connection reset, truncated body), or a fault of the proxy
+	// ended the response.
 	EndUpstreamError EndReason = "upstream_error"
+	// EndUpstreamTimeout: the backend sent nothing for its timeout_seconds,
+	// or a timeout of the transport passed.
+	EndUpstreamTimeout EndReason = "upstream_timeout"
+	// EndUndecodable: the response has a content encoding the proxy cannot
+	// read, or is not what its encoding says.
+	EndUndecodable EndReason = "undecodable"
 	// EndStreamLoopAbort: stream loop detection ended the stream and closed
 	// the upstream request; LoopChannel names the channel that tripped.
 	EndStreamLoopAbort EndReason = "stream_loop_abort"
@@ -387,25 +438,37 @@ const (
 )
 
 // streamEndReason classifies a streamed response at close. readErr is the
-// first error the upstream body returned (io.EOF on a clean end).
-func streamEndReason(trip *loopTrip, readErr error, reqCtx context.Context) EndReason {
+// first error the upstream body returned (io.EOF on a clean end). left is how
+// the caller left, "" if it stayed or has the whole answer.
+func streamEndReason(trip *loopTrip, readErr error, left EndReason) EndReason {
 	var tooLarge *responseTooLargeError
 	switch {
 	case trip != nil:
 		return EndStreamLoopAbort
 	case errors.As(readErr, &tooLarge):
 		return EndResponseTooLarge
+	case left != "":
+		return left
 	case errors.Is(readErr, io.EOF):
 		return EndComplete
-	case reqCtx.Err() != nil:
-		return EndClientDisconnect
 	case readErr != nil:
-		return EndUpstreamError
+		return errorEndReason(readErr)
 	default:
-		// The copy stopped with no upstream end and no read error: the
-		// reverse proxy gave up because writing to the client failed.
+		// The copy stopped with no upstream end and no read error: writing
+		// to the client failed.
 		return EndClientDisconnect
 	}
+}
+
+// errorEndReason classifies a response that err ended while its caller waited.
+func errorEndReason(err error) EndReason {
+	switch {
+	case isUndecodable(err):
+		return EndUndecodable
+	case isTimeoutErr(err):
+		return EndUpstreamTimeout
+	}
+	return EndUpstreamError
 }
 
 // backendOutcome is how a proxied request counts for the balancer.
@@ -417,9 +480,12 @@ const (
 	// outcomeFailure: the backend failed the response. A health strike, and
 	// the affinity pin moves.
 	outcomeFailure
-	// outcomeNeutral: the request ended early through no fault the backend
-	// is held to (the client went away, or a timeout): no health effect, the
-	// pin stays, and FlowStats records a timeout.
+	// outcomeTimeout: the backend was silent for too long. It is busy, not
+	// broken: no health effect, the pin stays, and FlowStats records a timeout.
+	outcomeTimeout
+	// outcomeNeutral: the proxy ended the request (its caller had left, or a
+	// fault of the proxy's own). It says nothing about the backend: no health
+	// effect, the pin stays, and nothing in FlowStats.
 	outcomeNeutral
 	// outcomeCaller: the backend refused the request for something the caller
 	// did. It says nothing about the backend: no health effect either way,
@@ -451,34 +517,36 @@ func classifyAnswer(status int, callersLogin bool) backendOutcome {
 
 // classifyErrorResponse maps an error that ends a request on the 502 path
 // (the reverse proxy's ErrorHandler: no response sent, or a non-streamed
-// body that could not be read) to its balancer outcome. clientGone reports
-// that the client's request context is done.
+// body that could not be read) to its balancer outcome. cut reports that the
+// proxy itself ended the request, because its caller had left.
 //
-// The order matches streamEndReason: a cap hit is the backend's failure
-// even if the client has also gone away; then a client that went away is
-// not the backend's doing, and neither is the proxy's own fault or a timeout;
-// any other error is a connection error, the backend's failure.
-func classifyErrorResponse(err error, clientGone bool) backendOutcome {
+// A cap hit is the backend's failure in any case. What follows from the
+// proxy's own cut is not, and neither is the proxy's own fault or a timeout;
+// any other error is a connection error, the backend's failure, also when it
+// happens while the answer is read on for a caller who left.
+func classifyErrorResponse(err error, cut bool) backendOutcome {
 	var tooLarge *responseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
 		return outcomeFailure
-	case clientGone:
+	case cut:
 		return outcomeNeutral
 	case errors.Is(err, errProxyFault):
 		return outcomeNeutral
 	case isTimeoutErr(err):
-		return outcomeNeutral
+		return outcomeTimeout
 	default:
 		return outcomeFailure
 	}
 }
 
-// classifyStreamEnd maps a streamed 200's end (streamEndReason) to its
-// balancer outcome. readErr is the first error the upstream body returned.
+// classifyStreamEnd maps a streamed 200's end to its balancer outcome. readErr
+// is the first error the upstream body returned; aborted says that stream loop
+// detection ended the stream; cut is classifyErrorResponse's.
 //
-//   - A clean end is a success. So is a stream loop abort: ending the stream
-//     is the proxy's own decision on content the backend served.
+//   - A clean end is a success, also when the caller had left. So is a stream
+//     loop abort: ending the stream is the proxy's own decision on content the
+//     backend served.
 //   - A cut-off at a response cap, and any other upstream read error before
 //     the stream's end (a reset, a truncated body, a TLS or decoding error),
 //     are the backend's failure, as the same errors are before the response
@@ -487,22 +555,16 @@ func classifyErrorResponse(err error, clientGone bool) backendOutcome {
 //     busy, not broken, the rule for every timeout.
 //   - Neither is a fault of the proxy (a parser that panicked): one caller's
 //     content must not mark a backend unhealthy for all.
-//   - A client that went away (the request context canceled, or the write
-//     to the client failed) is not the backend's doing.
-func classifyStreamEnd(end EndReason, readErr error) backendOutcome {
-	switch end {
-	case EndComplete, EndStreamLoopAbort:
+//   - A stream the proxy ended because its caller had left is not the
+//     backend's doing.
+func classifyStreamEnd(aborted bool, readErr error, cut bool) backendOutcome {
+	switch {
+	case aborted, errors.Is(readErr, io.EOF):
 		return outcomeSuccess
-	case EndResponseTooLarge:
-		return outcomeFailure
-	case EndUpstreamError:
-		if isTimeoutErr(readErr) || errors.Is(readErr, errProxyFault) {
-			return outcomeNeutral
-		}
-		return outcomeFailure
-	default: // EndClientDisconnect
-		return outcomeNeutral
+	case readErr == nil:
+		return outcomeNeutral // writing to the client ended it
 	}
+	return classifyErrorResponse(readErr, cut)
 }
 
 // isTimeoutErr reports whether err is a timeout: the backend's idle timeout
@@ -570,9 +632,9 @@ func (c usageCounts) recordTokenMetrics(ctx context.Context, m *telemetry.Metric
 	}
 }
 
-// UsageObserver receives a UsageEvent once per completed request. It runs on the
-// response path (in the reverse-proxy ModifyResponse / stream-close callback), so
-// it must not block; offload any real work to a queue. This is the per-request
+// UsageObserver receives one UsageEvent per request sent to a backend. It runs on
+// the request's goroutine, before a non-streamed response is sent and after a
+// streamed one, so it must not block; offload any real work to a queue. This is the per-request
 // accounting seam for the pro control plane; core itself never sets one.
 //
 // An observer that panics never causes a response to be served unmetered: a
@@ -582,7 +644,8 @@ func (c usageCounts) recordTokenMetrics(ctx context.Context, m *telemetry.Metric
 // An observer may end the request itself with panic(http.ErrAbortHandler).
 type UsageObserver func(UsageEvent)
 
-// WithUsageObserver registers o to receive a UsageEvent per completed request.
+// WithUsageObserver registers o to receive a UsageEvent per request sent to a
+// backend.
 // A nil observer leaves core's behavior unchanged.
 func WithUsageObserver(o UsageObserver) Option {
 	return func(s *Server) { s.usageObserver = o }
@@ -623,6 +686,9 @@ func New(version, buildMode string, cfg *config.Config, metrics *telemetry.Metri
 	// stored, so options may read s.state.Load().cfg.
 	for _, o := range opts {
 		o(s)
+	}
+	if _, ok := s.transport.(*http.Transport); ok {
+		s.tracedTransport.Store(true)
 	}
 	if len(cfg.Groups) > 0 {
 		st := *s.state.Load()
@@ -1348,6 +1414,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 
 	// ── Re-encode modified body ────────────────────────────────────────────
+	estimate := estimateRequest(body, opts.neverStreams)
 	newBody, err := json.Marshal(body)
 	if err != nil {
 		refuse(w, r, "failed to encode request", http.StatusInternalServerError)
@@ -1406,15 +1473,35 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 	defer release()
 
+	// ── The exchange with the backend ──────────────────────────────────────
+	// It outlives a caller who leaves, for the usage at the end of the answer.
+	x := &exchange{
+		s: s, caller: r.Context(), t0: t0, estimate: estimate, stream: isStreaming,
+		ev: UsageEvent{
+			Ctx: r.Context(), RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
+			Backend: backendID, BackendType: backend.Type,
+		},
+		finish: backend.FinishAbandoned(false), finishStream: backend.FinishAbandoned(true),
+		maxAbandoned: -1,
+	}
+	if n := backend.MaxConcurrency; n > 0 {
+		x.maxAbandoned = n / 2 // the other half stays free for callers who wait
+	}
+	x.start()
+	defer x.close()
+	held.exchange = x
+
 	rp := &httputil.ReverseProxy{
 		Transport:      s.transport,
 		Director:       director(targetURL, backend, held.login, newBody, opts.pathOverride, routeHeaders(res)),
-		ModifyResponse: s.modifyResponse(rid, backendID, virtualModel, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, r.Context(), capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
+		ModifyResponse: s.modifyResponse(rid, backendID, virtualModel, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, x, capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// A connection error or a cap hit counts against the backend and
-			// moves the pin; a client that went away, a timeout (backend
+			// moves the pin; a request the proxy cut off, a timeout (backend
 			// busy, not dead) or the proxy's own fault counts neither way.
-			outcome := classifyErrorResponse(err, r.Context().Err() != nil)
+			end := x.endOfError(err)
+			x.reportError(end)
+			outcome := classifyErrorResponse(err, x.cut())
 			elapsed := held.complete("error", outcome)
 			if bal != nil && outcome == outcomeFailure {
 				bal.InvalidatePin(lbGroup, lbAffKey)
@@ -1422,8 +1509,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			err = held.login.redactErr(err) // classified above
 			// r.URL has been rewritten by the director to the final upstream
 			// scheme/host/path; logger.SafeURL drops the caller's query string.
-			rlog.Request("[%s] %s %s model=%s backend=%s url=%s status=502 dur=%.3fs ERROR: %v",
-				rid, r.Method, r.URL.Path, logVirtual, backendID, logger.SafeURL(r.URL), elapsed, logger.SafeErr(err))
+			rlog.Request("[%s] %s %s model=%s backend=%s url=%s status=502 dur=%.3fs end=%s ERROR: %v",
+				rid, r.Method, r.URL.Path, logVirtual, backendID, logger.SafeURL(r.URL), elapsed, end, logger.SafeErr(err))
 			log.Printf("[proxy] upstream error backend=%s: %v", backendID, logger.SafeErr(err))
 			rlog.BodyErr("["+rid+"] upstream error detail", err)
 			capCtx.finishError(t0, "upstream error: "+err.Error())
@@ -1431,8 +1518,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		},
 	}
 
-	held.sent = true
-	rp.ServeHTTP(w, r)
+	rp.ServeHTTP(callerWriter{w, x}, r.WithContext(x.ctx)) //nolint:contextcheck // detached on purpose: the exchange outlives the caller, see exchange.start
 }
 
 // ── What a request holds ─────────────────────────────────────────────────────
@@ -1473,7 +1559,7 @@ type heldRequest struct {
 	bytes     int64
 	ctx       context.Context // for metrics; set by start
 	t0        time.Time
-	sent      bool           // handed to the reverse proxy
+	exchange  *exchange      // once it was handed to the reverse proxy
 	resp      *http.Response // the upstream's response, once there is one; its Body is what closes it
 	done      bool
 }
@@ -1525,11 +1611,11 @@ func (h *heldRequest) settle(balance func()) (first bool) {
 func (h *heldRequest) complete(status string, outcome backendOutcome) (elapsed float64) {
 	elapsed = time.Since(h.t0).Seconds()
 	if h.settle(func() {
-		if outcome == outcomeCaller {
+		if outcome == outcomeCaller || outcome == outcomeNeutral {
 			h.bal.Withdraw(h.backendID)
 			return
 		}
-		h.bal.CompleteAndDecr(h.backendID, outcome == outcomeSuccess, outcome == outcomeNeutral, 0)
+		h.bal.CompleteAndDecr(h.backendID, outcome == outcomeSuccess, outcome == outcomeTimeout, 0)
 	}) {
 		h.s.metrics.RequestDuration.Record(h.ctx, elapsed, telemetry.Attrs(h.backendID, h.model, status))
 		h.s.metrics.RequestsTotal.Add(h.ctx, 1, telemetry.Attrs(h.backendID, h.model, status))
@@ -1544,15 +1630,12 @@ func (h *heldRequest) complete(status string, outcome backendOutcome) (elapsed f
 // lets the upstream go. What is then still held is given back, counting
 // neither for nor against the backend.
 func (h *heldRequest) abandon() {
-	defer h.settle(func() {
-		if h.sent {
-			h.bal.CompleteAndDecr(h.backendID, false, true, 0)
-		} else {
-			h.bal.Withdraw(h.backendID)
-		}
-	})
+	defer h.settle(func() { h.bal.Withdraw(h.backendID) })
 	if !h.done && h.resp != nil {
 		_ = h.resp.Body.Close()
+	}
+	if h.exchange != nil {
+		h.exchange.reportError(EndUpstreamError) // if nothing else has
 	}
 }
 
@@ -2024,13 +2107,14 @@ func logContent(rid, role string, content interface{}) {
 // modifyResponse returns a ModifyResponse function that instruments the
 // upstream response with telemetry. A panic in it withholds the response (a
 // 502): part of it may be unread, unparsed or not metered.
-func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, backendType string, timeoutSec int, streaming bool, t0 time.Time, metricsCtx, reqCtx context.Context, capCtx *captureCtx, lbGroup, lbAffKey string, st *runtimeState, held *heldRequest, loopRoute *streamLoopRoute) func(*http.Response) error {
+func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, backendType string, timeoutSec int, streaming bool, t0 time.Time, metricsCtx context.Context, x *exchange, capCtx *captureCtx, lbGroup, lbAffKey string, st *runtimeState, held *heldRequest, loopRoute *streamLoopRoute) func(*http.Response) error {
 	bal := st.bal // the request's generation: the balancer it was counted in on
 	rlog := st.log
 	logVirtual, logReal := logModels(st.cfg, virtualModel, realModel) // caller text only if a configured route
 	count := s.metrics.PanicRecovered
 	modify := func(resp *http.Response) error {
 		held.resp = resp
+		x.answered(resp.StatusCode)
 		statusStr := fmt.Sprintf("%d", resp.StatusCode)
 		// Moonshot reports the cache-write split by lifetime only in the
 		// response headers of its OpenAI-lane API; read them before the body
@@ -2066,15 +2150,9 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			s.metrics.ResponseTooLarge.Add(metricsCtx, 1, telemetry.ResponseLimitAttrs(backendID, held.model, err.limit))
 			if streamed {
 				rlog.Request("[%s] upstream response cut off: %s", rid, logger.SafeErr(err))
-				return // the stream's close emits its UsageEvent
+				return
 			}
 			rlog.Request("[%s] upstream response refused: %s", rid, logger.SafeErr(err))
-			s.emitUsage(UsageEvent{
-				Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
-				Backend: backendID, BackendType: backendType,
-				Streamed: false, Status: resp.StatusCode, Duration: time.Since(t0),
-				EndReason: EndResponseTooLarge,
-			})
 		}
 		if resp.ContentLength > maxBody {
 			err := &responseTooLargeError{limit: limitBody, max: maxBody}
@@ -2085,6 +2163,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 		resp.Body = &containedBody{ReadCloser: newCappedBody(resp.Body, maxBody), count: count}
 
 		if resp.StatusCode == http.StatusOK && (streaming || startsAsStream(resp, backendType)) {
+			x.isStream()
 			// Pick the parser that matches the upstream protocol. SSE parsing
 			// for OpenAI/Anthropic (both use text/event-stream); minimal
 			// first-byte-TTFT for Ollama (NDJSON, not parsed).
@@ -2157,23 +2236,33 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 							loopChannel = trip.channel.String()
 						}
 					})
-					endReason := streamEndReason(trip, readErr, reqCtx)
-					s.emitUsage(UsageEvent{
-						Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
-						AnsweredModel: answered, Backend: backendID, BackendType: backendType,
-						PromptTokens: counts.prompt, CompletionTokens: counts.completion,
-						CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
-						CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
-						ReasoningTokens: counts.reasoning, WebSearchRequests: counts.webSearch,
-						Streamed: !parser.isObject, Status: status, Duration: time.Since(t0),
-						EndReason: endReason, LoopChannel: loopChannel,
-					})
+					// A caller who left has the whole answer all the same if
+					// it was over and nothing of it was dropped.
+					whole := errors.Is(readErr, io.EOF)
+					left := x.callerGone()
+					if whole && !x.missed {
+						left = ""
+					}
+					endReason := streamEndReason(trip, readErr, left)
+					usage := answerUsage{
+						counts: counts, model: answered, streamed: !parser.isObject, loopChannel: loopChannel,
+						whole: whole && trip == nil,
+					}
+					if parser.isObject {
+						x.read = int64(len(parser.object))
+						usage.output, usage.partial = x.unreadOutput(endReason)
+					} else {
+						seen := parser.output()
+						usage.output = tokensIn(seen.bytes)
+						usage.partial = seen.bytes == 0 || seen.reasoned || x.estimate.reasons
+					}
+					x.report(endReason, usage)
 					// A stream the backend failed (a read error before its end,
 					// or a cap hit) counts against its health and moves the
-					// pin, as on the 502 path (the ErrorHandler). A client that
-					// went away or a timeout counts neither way and keeps the
-					// pin.
-					outcome := classifyStreamEnd(endReason, readErr)
+					// pin, as on the 502 path (the ErrorHandler). A stream the
+					// proxy cut off or a timeout counts neither way and keeps
+					// the pin.
+					outcome := classifyStreamEnd(trip != nil, readErr, x.cut())
 					elapsed := held.complete(statusStr, outcome)
 					if bal != nil {
 						switch {
@@ -2221,6 +2310,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			data, err := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if err != nil {
+				x.read = int64(len(data))
 				var capErr *responseTooLargeError
 				if errors.As(err, &capErr) {
 					tooLarge(capErr, false)
@@ -2241,16 +2331,11 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					counts = counts.withCacheWriteSplit(headerSplit)
 				}
 			}
-			if !s.emitUsage(UsageEvent{
-				Ctx: reqCtx, RequestID: rid, VirtualModel: virtualModel, RealModel: realModel,
-				AnsweredModel: answered, Backend: backendID, BackendType: backendType,
-				PromptTokens: counts.prompt, CompletionTokens: counts.completion,
-				CacheReadTokens: counts.cacheRead, CacheWriteTokens: counts.cacheWrite,
-				CacheWrite5mTokens: counts.cacheWrite5m, CacheWrite1hTokens: counts.cacheWrite1h,
-				ReasoningTokens: counts.reasoning, WebSearchRequests: counts.webSearch,
-				Streamed: false, Status: resp.StatusCode, Duration: time.Since(t0),
-				EndReason: EndComplete,
-			}) {
+			endReason := EndComplete
+			if left := x.callerGone(); left != "" {
+				endReason = left
+			}
+			if !x.report(endReason, answerUsage{counts: counts, model: answered, whole: true}) {
 				return errProxyFault
 			}
 
@@ -2273,8 +2358,8 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					}
 				}
 			}
-			rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs",
-				rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed)
+			rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs end=%s",
+				rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, endReason)
 
 			// Redacted before it is cut to size, so no part of a login is left.
 			logged := data

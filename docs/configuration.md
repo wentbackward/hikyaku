@@ -146,6 +146,7 @@ Both formats produce identical results. If you specify an explicit `id` inside t
 - **`auth_type`** — `bearer` or `x-api-key`. Controls which HTTP header carries the API key. Default: `bearer` for `openai` backends, `x-api-key` for `anthropic` backends. Override to `bearer` when using OAuth tokens with Anthropic.
 - **`timeout_seconds`** — idle timeout per request, after the response header arrives. If no body bytes flow for this duration, the request is cancelled. It does not bound the wait for the response header: the proxy has no timeout of its own there (see [Health signals](#health-signals)). Default: 300.
 - **`max_concurrency`** — maximum number of in-flight requests to this backend. When the limit is reached, new requests queue until a slot opens or the client disconnects. `0` (default) means unlimited.
+- **`finish_abandoned_seconds`**, **`finish_abandoned_stream_seconds`** — how long an answer is read on after its caller left. Defaults: 300 and 2. See [When a caller leaves](#when-a-caller-leaves).
 - **`skip_probe`** — skip the startup `/models` health check. Set `true` for cloud APIs.
 - **`default`** — marks this backend as the fallback target for `passthrough_unrouted` requests.
 - **`ports`** — expand a single backend definition into one backend per port. Use `{port}` as a placeholder in `id` and `base_url`. Accepts a single integer, a YAML list, or a `"lo-hi"` range string (inclusive). All other fields are copied to each expanded backend.
@@ -159,6 +160,40 @@ Both formats produce identical results. If you specify an explicit `id` inside t
     # also: ports: 4000           # single port
     # also: ports: [4000, 4005]   # explicit list
 ```
+
+### When a caller leaves
+
+Providers report the tokens of an answer at its end. If the proxy closed the request
+as soon as its caller leaves, the answer would be paid for and not counted, and a
+caller who leaves just before the end of a stream would have the text for nothing. So
+the proxy reads the answer on, without the caller:
+
+```yaml
+backends:
+  - id: local-gpu
+    type: openai
+    base_url: "http://gpu-server:8000/v1/"
+    finish_abandoned_seconds: 0          # default 300
+    finish_abandoned_stream_seconds: 0   # default 2
+```
+
+- `finish_abandoned_seconds` is for an answer in one piece. The caller of one has seen
+  nothing of it yet, and its usage cannot be told before the end.
+- `finish_abandoned_stream_seconds` is for a stream. It is short because people leave
+  streams all the time, and the rest would be generated for nobody. It is enough when
+  the answer was about over.
+- `0` closes the request to the backend at once. Choose it for a GPU of your own that
+  should stop generating the moment nobody listens.
+
+What is not read to its end is
+[estimated](metrics.md#usage-of-an-answer-that-is-not-read-to-its-end) in the usage
+event.
+
+A request that is read on stays in memory, and keeps its slot of `max_concurrency`,
+because the backend is still working on it. So that callers who leave cannot take a backend away from the
+others, at most half of `max_concurrency` (rounded down: none for 1) is read on per
+backend, and at most 64 requests in the whole process. Past that, the one whose caller
+left first is cut off. A shutdown cuts off all of them.
 
 ### URL composition
 
@@ -710,11 +745,11 @@ The proxy uses multiple independent signals to determine backend health. Operato
 - **Connection errors** (refused, reset, EOF) → same treatment as 5xx, plus immediate pin invalidation
 - **A response over a [response size cap](security.md#response-size-caps)** (a 502, or a stream cut off at the cap) → counts as a failure and moves the affinity pin. One oversized response is one strike; any success resets the count.
 - **A stream that fails mid-way** → a streamed 200 that ends with an upstream read error before its clean end (a connection reset, a truncated body, a TLS or decoding error, or a [panic](security.md#faults-in-the-proxy) while the backend's bytes are read or decoded) counts as a failure and moves the affinity pin, on every streamed lane (OpenAI and Anthropic SSE, Ollama NDJSON): the same errors are connection errors before the response header, and a cut-off stream is a failed response however far it got. A stream ended by [stream loop detection](#stream-loop-detection) is not one: that is the proxy's own decision on content the backend served, so it counts as a success.
-- **A client that goes away** (it disconnects or cancels the request, before the response header, while a non-streamed body is read, or mid-stream) → not the backend's doing: the failure counter is untouched and the pin stays, on every lane. An upstream error the proxy sees after the client has gone counts the same way. A response over a cap stays a failure even then.
+- **A client that goes away** (it disconnects or cancels the request, before the response header, while a non-streamed body is read, or mid-stream) → not the backend's doing: the failure counter is untouched and the pin stays, on every lane. If the answer is [read on](#when-a-caller-leaves), what the backend does then counts as if the client had stayed: read to its end it is a success, and a reset is a failure. What the proxy itself cuts off counts as nothing.
 - **A request that ends on a fault of the proxy itself** ([a recovered panic](security.md#faults-in-the-proxy) anywhere else, such as in the proxy's own stream parser) → not the backend's doing either: the failure counter is untouched and the pin stays.
 - **Timeouts** → ignored for health purposes, on every lane. Before the response header, the outbound transport's dial and TLS-handshake timeouts (10 s each on core's default transport; a `TransportFactory` transport brings its own); after it, the backend's `timeout_seconds` idle timeout, while a non-streamed body is read or mid-stream. `timeout_seconds` starts at the response header: the wait for the header itself has no proxy-side timeout, so a backend that accepts the connection and never answers holds the request until the client gives up. A timeout means the backend is busy (long generation), not broken. The timeout itself is the throttle.
 
-Timeouts, client disconnects and faults in the proxy itself leave the failure counter alone, but they are not invisible: each is recorded as a timeout in the backend's flow stats, which raises its timeout-rate penalty in the composite load score that `least_loaded` and `sticky_least_loaded` pick by (see *Quality & capacity* below), so under those strategies a backend that keeps timing out is picked less often without being marked unhealthy. `single` and `round_robin` do not use the score.
+Timeouts leave the failure counter alone, but they are not invisible: each is recorded in the backend's flow stats, which raises its timeout-rate penalty in the composite load score that `least_loaded` and `sticky_least_loaded` pick by (see *Quality & capacity* below), so under those strategies a backend that keeps timing out is picked less often without being marked unhealthy. `single` and `round_robin` do not use the score. Client disconnects and faults in the proxy itself are not recorded there either: they say nothing about the backend.
 
 This is the primary health signal. A backend that serves messages is alive, regardless of what any probe says.
 

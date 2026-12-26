@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -127,9 +128,15 @@ type Backend struct {
 	// itself. See validateCallerAuthorization for what it cannot be combined with.
 	ForwardCallerAuthorization bool `yaml:"forward_caller_authorization"`
 
-	Group            string               `yaml:"group"` // optional; LB group name
-	TimeoutSeconds   int                  `yaml:"timeout_seconds"`
-	MaxConcurrency   int                  `yaml:"max_concurrency"`    // 0 = unlimited; limits in-flight requests to this backend
+	Group          string `yaml:"group"` // optional; LB group name
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	MaxConcurrency int    `yaml:"max_concurrency"` // 0 = unlimited; limits in-flight requests to this backend
+
+	// How long an answer is read on after its caller left (FinishAbandoned);
+	// 0 = not at all.
+	FinishAbandonedSeconds       *int `yaml:"finish_abandoned_seconds"`
+	FinishAbandonedStreamSeconds *int `yaml:"finish_abandoned_stream_seconds"`
+
 	SkipProbe        bool                 `yaml:"skip_probe"`         // skip /v1/models health check at startup/SIGHUP
 	Default          bool                 `yaml:"default"`            // target for passthrough_unrouted and /v1/models; at most one backend may set this
 	Ports            PortRange            `yaml:"ports"`              // expand this backend into one per port; use {port} in id and base_url
@@ -441,6 +448,25 @@ func warnWithoutEffect(cfg *Config) {
 // defaultTimeoutSeconds is the timeout_seconds of a backend that sets none.
 const defaultTimeoutSeconds = 300
 
+// The defaults of finish_abandoned_seconds and finish_abandoned_stream_seconds.
+const (
+	defaultFinishAbandonedSeconds       = 300
+	defaultFinishAbandonedStreamSeconds = 2
+)
+
+// FinishAbandoned is how long an answer of b, a stream or one in one piece, is
+// read on after its caller left, for the usage at its end.
+func (b *Backend) FinishAbandoned(stream bool) time.Duration {
+	n, unset := b.FinishAbandonedSeconds, defaultFinishAbandonedSeconds
+	if stream {
+		n, unset = b.FinishAbandonedStreamSeconds, defaultFinishAbandonedStreamSeconds
+	}
+	if n == nil {
+		return Seconds(unset)
+	}
+	return Seconds(*n)
+}
+
 // maxFlowWindow is the longest flow_tracking window, in seconds: a year.
 const maxFlowWindow = 365 * 24 * 3600
 
@@ -633,6 +659,14 @@ func applyDefaults(cfg *Config, set explicitPorts) {
 		if cfg.Backends[i].TimeoutSeconds == 0 {
 			cfg.Backends[i].TimeoutSeconds = defaultTimeoutSeconds
 		}
+		if cfg.Backends[i].FinishAbandonedSeconds == nil {
+			n := defaultFinishAbandonedSeconds
+			cfg.Backends[i].FinishAbandonedSeconds = &n
+		}
+		if cfg.Backends[i].FinishAbandonedStreamSeconds == nil {
+			n := defaultFinishAbandonedStreamSeconds
+			cfg.Backends[i].FinishAbandonedStreamSeconds = &n
+		}
 		if u, err := url.Parse(cfg.Backends[i].BaseURL); err == nil {
 			cfg.Backends[i].BaseURL = u.String()
 		}
@@ -738,6 +772,13 @@ func validateBackends(backends []Backend) (map[string]bool, error) {
 		// "" means the default (openai) at the use site.
 		if b.URLJoin != "" && !slices.Contains(urlJoins, b.URLJoin) {
 			return nil, errorf("backend %q: url_join must be openai or rfc3986, got %q", logSafe(b.ID), b.URLJoin)
+		}
+		for key, n := range map[string]*int{
+			"finish_abandoned_seconds": b.FinishAbandonedSeconds, "finish_abandoned_stream_seconds": b.FinishAbandonedStreamSeconds,
+		} {
+			if n != nil && *n < 0 {
+				return nil, errorf("backend %q: %s must be >= 0, got %d", logSafe(b.ID), key, *n)
+			}
 		}
 		if b.Default {
 			if defaultID != "" {

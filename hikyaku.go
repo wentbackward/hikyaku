@@ -62,13 +62,15 @@ type (
 	// ListenPolicyOption configures Config.ValidateListenPolicy for embedders that
 	// supply TLS material at runtime (see WithExternalGatewayTLS).
 	ListenPolicyOption = config.ListenPolicyOption
-	// UsageEvent is delivered per completed request to a UsageObserver — the
+	// UsageEvent is delivered per request sent to a backend to a UsageObserver — the
 	// per-request accounting seam for pro control planes (metering per route/caller).
 	UsageEvent = proxy.UsageEvent
-	// UsageObserver receives a UsageEvent per completed request (see WithUsageObserver).
+	// UsageObserver receives a UsageEvent per request sent to a backend (see WithUsageObserver).
 	UsageObserver = proxy.UsageObserver
 	// EndReason classifies how a response ended (UsageEvent.EndReason).
 	EndReason = proxy.EndReason
+	// UsageSource says where a request's usage is from (UsageEvent.UsageSource).
+	UsageSource = proxy.UsageSource
 	// Capture is the message-capture handle Server.Capture returns: nil when
 	// capture is not configured (always nil in hardened builds). Its methods
 	// are nil-safe. Arm opens the configured window with no filter (what
@@ -147,15 +149,26 @@ const (
 // MaxAnsweredModelBytes is the longest UsageEvent.AnsweredModel.
 const MaxAnsweredModelBytes = proxy.MaxAnsweredModelBytes
 
-// UsageEvent.EndReason values. A streamed response's Status is 200 however it
-// ended; only EndReason tells a complete stream from a cut-off one, whose token
-// counts are partial or zero (core never estimates them).
+// UsageEvent.EndReason values: why the caller does not have the whole answer. A
+// streamed response's Status is 200 however it ended; only EndReason tells a
+// complete stream from a cut-off one.
 const (
-	EndComplete         = proxy.EndComplete         // read to its end
-	EndClientDisconnect = proxy.EndClientDisconnect // the client went away mid-stream
-	EndUpstreamError    = proxy.EndUpstreamError    // reading the upstream stream failed
-	EndStreamLoopAbort  = proxy.EndStreamLoopAbort  // stream loop detection ended it; see UsageEvent.LoopChannel
-	EndResponseTooLarge = proxy.EndResponseTooLarge // over a decoded response cap: refused (502) or cut off
+	EndComplete               = proxy.EndComplete               // read to its end, with the caller there
+	EndClientDisconnect       = proxy.EndClientDisconnect       // the client went away inside the answer
+	EndClientGoneBeforeAnswer = proxy.EndClientGoneBeforeAnswer // the client went away before the response header
+	EndUpstreamError          = proxy.EndUpstreamError          // the backend broke off
+	EndUpstreamTimeout        = proxy.EndUpstreamTimeout        // the backend was silent for too long
+	EndUndecodable            = proxy.EndUndecodable            // the response cannot be decoded
+	EndStreamLoopAbort        = proxy.EndStreamLoopAbort        // stream loop detection ended it; see UsageEvent.LoopChannel
+	EndResponseTooLarge       = proxy.EndResponseTooLarge       // over a decoded response cap: refused (502) or cut off
+)
+
+// UsageEvent.UsageSource values. The token counts of an event are always the
+// provider's own; estimates have fields of their own.
+const (
+	UsageReported  = proxy.UsageReported  // the provider reported it
+	UsageEstimated = proxy.UsageEstimated // the answer was not read to its end: input, output or both are estimated
+	UsageNone      = proxy.UsageNone      // read to its end without usage, or an error
 )
 
 // MaxCaptureMessages is the largest capture window ArmWith opens (counts

@@ -37,6 +37,9 @@ type streamParser interface {
 	// before the oversized one; later feeds forward nothing, and
 	// interceptedBody ends the stream with it as an upstream read error.
 	limitErr() error
+	// output is what the stream has shown of the model's output, for an
+	// estimate of what it did not report.
+	output() streamedOutput
 	usageSource
 }
 
@@ -110,6 +113,7 @@ type sseParser struct {
 	anthropicFlushed bool
 
 	answered string // UsageEvent.AnsweredModel: the first model the stream names
+	seen     streamedOutput
 
 	// L4 content capture
 	captureContent bool
@@ -171,6 +175,8 @@ func (p *sseParser) feed(in []byte) (forward int, abortTail []byte) {
 
 // limitErr returns the line-cap error, or nil.
 func (p *sseParser) limitErr() error { return p.lines.err }
+
+func (p *sseParser) output() streamedOutput { return p.seen }
 
 // handleLine processes one complete SSE line.
 func (p *sseParser) handleLine(line []byte) {
@@ -303,6 +309,7 @@ func (p *sseParser) handleOpenAIEvent(evt map[string]interface{}) {
 	if p.answered == "" {
 		p.answered = answeredModel(evt["model"])
 	}
+	p.seen.addOpenAI(evt)
 	if p.loop != nil {
 		p.observeOpenAILoop(evt)
 	}
@@ -343,6 +350,7 @@ func (p *sseParser) handleOpenAIEvent(evt map[string]interface{}) {
 }
 
 func (p *sseParser) handleAnthropicEvent(evt map[string]interface{}) {
+	p.seen.addAnthropic(evt)
 	switch evt["type"] {
 	case "message_start":
 		// input_tokens and the cache classes arrive here. input_tokens
@@ -592,6 +600,7 @@ type ollamaParser struct {
 	promptToks     int64
 	completionToks int64
 	answered       string // UsageEvent.AnsweredModel: the first model the stream names
+	seen           streamedOutput
 
 	loop     *streamLoopGuard // nil = loop detection off
 	loopTrip *loopTrip
@@ -635,6 +644,8 @@ func (p *ollamaParser) feed(in []byte) (forward int, abortTail []byte) {
 // limitErr returns the line-cap error, or nil.
 func (p *ollamaParser) limitErr() error { return p.lines.err }
 
+func (p *ollamaParser) output() streamedOutput { return p.seen }
+
 // handleLine decodes one NDJSON object and captures the token counts if it
 // carries them. Ollama puts the counts only on the final object (done:true)
 // of /api/chat and /api/generate streams, and on the single object /api/embed
@@ -651,11 +662,12 @@ func (p *ollamaParser) handleLine(line []byte) {
 		Model           interface{} `json:"model"`
 		PromptEvalCount int64       `json:"prompt_eval_count"`
 		EvalCount       int64       `json:"eval_count"`
-		// Text channels for loop detection: /api/chat carries message.*,
-		// /api/generate carries response/thinking. Tool calls are not read.
+		// Text channels: /api/chat carries message.*, /api/generate carries
+		// response/thinking. Loop detection does not read tool calls.
 		Message *struct {
-			Content  string `json:"content"`
-			Thinking string `json:"thinking"`
+			Content   string          `json:"content"`
+			Thinking  string          `json:"thinking"`
+			ToolCalls json.RawMessage `json:"tool_calls"`
 		} `json:"message"`
 		Response string `json:"response"`
 		Thinking string `json:"thinking"`
@@ -663,11 +675,14 @@ func (p *ollamaParser) handleLine(line []byte) {
 	if err := json.Unmarshal(line, &obj); err != nil {
 		return
 	}
+	thinking, content := obj.Thinking, obj.Response
+	if obj.Message != nil {
+		thinking, content = obj.Message.Thinking, obj.Message.Content
+		p.seen.bytes += int64(len(obj.Message.ToolCalls))
+	}
+	p.seen.bytes += int64(len(thinking) + len(content))
+	p.seen.reasoned = p.seen.reasoned || thinking != ""
 	if p.loop != nil && p.loopTrip == nil {
-		thinking, content := obj.Thinking, obj.Response
-		if obj.Message != nil {
-			thinking, content = obj.Message.Thinking, obj.Message.Content
-		}
 		if t := p.loop.observe(0, loopReasoning, thinking); t != nil {
 			p.loopTrip = t
 		} else if t := p.loop.observe(0, loopContent, content); t != nil {

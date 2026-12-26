@@ -89,7 +89,8 @@ fell below it (then it is dropped).
 before `message_stop` (client disconnect, upstream error, loop abort, or an
 upstream that just stops) reports the usage it carried so far, so
 `message_start`'s input is never lost; its `EndReason` says the counts may
-be partial. The OpenAI lane likewise reports a usage chunk that arrived
+be partial, and the output is [estimated](#usage-of-an-answer-that-is-not-read-to-its-end)
+apart from them. The OpenAI lane likewise reports a usage chunk that arrived
 before the cut.
 
 Streamed OpenAI-lane responses carry these in the final usage chunk
@@ -107,19 +108,63 @@ with a 502, never passed on uncounted (see
 
 ## Per-request usage events
 
-An embedder registered with `WithUsageObserver` receives one `UsageEvent`
-per request. Besides the token classes it carries `EndReason`, because a
-streamed response's `Status` is 200 however it ended and a stream cut off
-before its final usage chunk has partial or zero counts (core never
-estimates them):
+An embedder registered with `WithUsageObserver` receives exactly one `UsageEvent`
+for each request that was sent to a backend, however it ended. A request that
+reached none causes no event: it was refused, no connection could be made, or its
+caller left while it waited for a slot of `max_concurrency`.
+
+`EndReason` says why the caller does not have the whole answer. `Status`, the
+backend's, is 200 for every stream however it ended, and 0 if there was no response
+header:
 
 | `EndReason` | Meaning |
 |---|---|
-| `complete` | The upstream response was read to its end (every non-streamed response that was forwarded) |
-| `client_disconnect` | The client went away before the stream ended |
-| `upstream_error` | Reading the upstream stream failed (reset, truncated body, idle timeout, a [panic](security.md#faults-in-the-proxy) while it was read or parsed) |
+| `complete` | The answer was read to its end, and the caller was there for all of it |
+| `client_disconnect` | The caller left inside the answer |
+| `client_gone_before_answer` | The caller left before the backend's response header |
+| `upstream_error` | The backend broke off, before its response header or after it (reset, truncated body, a [panic](security.md#faults-in-the-proxy) while the answer was read or parsed) |
+| `upstream_timeout` | The backend sent nothing for `timeout_seconds`, or a timeout of the transport passed |
+| `undecodable` | The answer has a [content encoding](security.md#response-encoding) that the proxy cannot read, or is not what its encoding says |
 | `stream_loop_abort` | Stream loop detection ended the stream; `LoopChannel` is `reasoning` or `content` |
-| `response_too_large` | The response went over a [decoded response cap](security.md#response-size-caps). Refused with a `502` (no stream asked for, or a declared length over the cap): no token counts. Cut off mid-stream: the counts it carried so far |
+| `response_too_large` | The answer went over a [decoded response cap](security.md#response-size-caps): refused with a `502` (no stream, or a declared length over the cap), or cut off mid-stream |
+
+### Usage of an answer that is not read to its end
+
+Providers report the usage at the end of an answer. When a caller leaves, the proxy
+therefore reads the answer on for a while
+([settings](configuration.md#when-a-caller-leaves)). What is still not known is
+estimated. `UsageSource` says which it is:
+
+| `UsageSource` | Meaning |
+|---|---|
+| `reported` | The provider reported the usage |
+| `estimated` | The answer was not read to its end, and the provider had not reported the input, the output or either |
+| `none` | The answer was read to its end without usage, or it was an error |
+
+The token counts of an event, and all metrics, are always the provider's own.
+Estimates are in fields of their own: `EstimatedPromptTokens` when no class of input
+was reported, `EstimatedCompletionTokens` when no output was. To add both kinds counts
+nothing twice.
+
+| | Estimate |
+|---|---|
+| Input | 1 token for 3 bytes of the text in the request, tools and names of fields included, and 1600 for each image |
+| Output of a stream | 1 token for 3 bytes of the text, reasoning and tool calls that came |
+| Output of an answer in one piece that the proxy gave up | `max_tokens` of the request (or `max_completion_tokens`, `num_predict`) for each of its `n` answers; it may have been that long |
+| Output of one that broke off | 1 token for 3 bytes that came, at most `max_tokens` |
+
+The proxy only counts bytes for this and keeps no text. The estimate is rough. Against
+two public tokenizers it was about half too high for English prose, a third to twice
+as high for Russian, 20 % high to 20 % low for Chinese and Japanese, 20 % low for JSON,
+and 35 to 40 % low for long numbers and random characters. Cached input cannot be told from other input.
+
+`EstimateIsLowerBound` says that the true figure is probably higher:
+
+- the request asked for reasoning, or the stream showed some. Providers bill reasoning
+  that they do not show, or show only a summary of;
+- nothing is known about the output: no text came and the request has no `max_tokens`,
+  or an answer broke off;
+- the input is estimated, and holds a document, a sound or a video.
 
 `Streamed` is the form of the answer, which is what the counts are read by. A
 provider can answer in the other form than it was asked for. The start of the body

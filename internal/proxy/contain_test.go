@@ -189,7 +189,7 @@ func TestContain_ReaderPanicEndsOnlyThatResponse(t *testing.T) {
 					t.Error("the backend is healthy after three failed responses")
 				}
 				events := p.usage()
-				if lane.streaming && (len(events) != strikes || events[0].EndReason != EndUpstreamError) {
+				if len(events) != strikes || events[0].EndReason != EndUpstreamError {
 					t.Errorf("usage events %+v, want %d with end reason upstream_error", events, strikes)
 				}
 
@@ -466,7 +466,7 @@ func TestContain_ParserPanicEndsTheStream(t *testing.T) {
 	if err := b.Close(); err != nil {
 		t.Error(err)
 	}
-	if closedWith == nil || classifyStreamEnd(streamEndReason(nil, closedWith, t.Context()), closedWith) != outcomeNeutral {
+	if closedWith == nil || classifyStreamEnd(false, closedWith, false) != outcomeNeutral {
 		t.Errorf("stream closed with %v, want an error that is not the backend's failure", closedWith)
 	}
 }
