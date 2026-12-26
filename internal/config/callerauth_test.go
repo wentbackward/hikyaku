@@ -108,3 +108,23 @@ func TestCallerAuthorization_RefusedCombinations(t *testing.T) {
 		})
 	}
 }
+
+// A group that receives the login cannot use a credential header as its
+// affinity key: the balancer would keep the login after the request. Any other
+// key loads, and so does a credential key in a group without the login.
+func TestCallerAuthorization_AffinityKeyIsNotTheLogin(t *testing.T) {
+	for key, loads := range map[string]bool{
+		"header:Authorization": false, "header:authorization": false, "header:X-Api-Key": false,
+		"header:X-Session": true, "first_user_message": true, "none": true,
+	} {
+		text := strings.Replace(callerAuthYAML("", "", ""), "{strategy: round_robin}",
+			fmt.Sprintf("{affinity: {key: %q}}\n  unrelated: {affinity: {key: \"header:Authorization\"}}", key), 1)
+		_, err := Parse([]byte(text))
+		if (err == nil) != loads {
+			t.Errorf("affinity key %s: error %v, want loads = %v", key, err, loads)
+		}
+		if err != nil && !strings.Contains(err.Error(), `group "g"`) {
+			t.Errorf("error %q does not name the group", err)
+		}
+	}
+}

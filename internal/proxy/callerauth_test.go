@@ -523,8 +523,7 @@ func loginLeakRun(t *testing.T, level string, setup func(*Server)) map[string]st
 		},
 	}
 	send := func(url, body string, h http.Header, opts ...Option) string {
-		cfg := parseLoginConfig(t, strings.Replace(loginGroupYAML(url, url, true, true),
-			"round_robin, affinity: {key: none}", `sticky_least_loaded, affinity: {key: "header:Authorization"}`, 1))
+		cfg := parseLoginConfig(t, loginGroupYAML(url, url, true, true))
 		s := New("test", "inspect", cfg, m, jrn, opts...)
 		t.Cleanup(func() { stopBalancer(s) })
 		if setup != nil {
@@ -560,8 +559,8 @@ func loginLeakRun(t *testing.T, level string, setup func(*Server)) map[string]st
 	return map[string]string{"journal": journaled.String(), "log": buf.String(), "metrics": metrics.String(), "error text": errs}
 }
 
-// assertNoLogin fails where any recognizable part of the login is in text
-// (an affinity key is lowercased).
+// assertNoLogin fails where any recognizable part of the login is in text, in
+// any letter case.
 func assertNoLogin(t *testing.T, where, text string) {
 	t.Helper()
 	if i := strings.Index(strings.ToLower(text), "caller-l"); i >= 0 {

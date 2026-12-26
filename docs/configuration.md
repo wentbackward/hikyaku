@@ -256,7 +256,8 @@ A configuration is refused, at load and on reload, when a backend with this sett
 - has a `type` other than `anthropic`;
 - has an `api_key`, or `server.api_key` is set;
 - has a `base_url` that is not `https://` (`http://` is accepted for `localhost` and loopback addresses only);
-- has a `headers` rule that adds, removes or renames a [credential header](#outbound-header-manipulation), or is reached by a route (directly or through its group) with such a rule.
+- has a `headers` rule that adds, removes or renames a [credential header](#outbound-header-manipulation), or is reached by a route (directly or through its group) with such a rule;
+- is in a group whose `affinity.key` is a credential header: the balancer would keep the login in memory after the request.
 
 When you move clients from `server.api_key` to their own login, a client that still sends the old proxy key sends it to the provider. Treat that key as disclosed and do not use it again.
 

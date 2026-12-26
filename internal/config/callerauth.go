@@ -37,6 +37,14 @@ func validateCallerAuthorization(cfg *Config) error {
 			return errorf("backend %q: forward_caller_authorization cannot be combined with a headers rule "+
 				"on the credential header %s", id, logSafe(name))
 		}
+		if g := cfg.Groups[b.Group]; g != nil {
+			// The balancer keeps the key's value after the request has ended.
+			if name := strings.TrimPrefix(g.Affinity.Key, "header:"); IsCredentialHeader(name) {
+				return errorf("group %q: affinity.key on the credential header %s cannot be combined with "+
+					"forward_caller_authorization, which its backend %q sets",
+					logSafe(b.Group), logSafe(http.CanonicalHeaderKey(name)), id)
+			}
+		}
 		for j := range cfg.Routes {
 			r := &cfg.Routes[j]
 			if r.Backend != b.ID && (r.BackendGroup == "" || r.BackendGroup != b.Group) {
