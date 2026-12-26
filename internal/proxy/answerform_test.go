@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,12 @@ func TestAnswerForm_IsMeteredWhateverWasAsked(t *testing.T) {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(obj)
 
+		// Without "event:" lines, so that the first line counts, and up to the
+		// line with the counts.
+		dataLines := regexp.MustCompile(`(?m)^event: .*\n`).ReplaceAllString(lane.stream, "")
+		cutOff, _, _ := strings.Cut(lane.stream, "\n\nevent: message_stop")
+		cutOff = strings.TrimRight(strings.TrimSuffix(cutOff, "data: [DONE]\n\n"), "\n")
+
 		for _, answer := range []struct {
 			name, contentType, body string
 			streamed                bool // for Ollama one object in one line is a stream of one line
@@ -56,6 +63,11 @@ func TestAnswerForm_IsMeteredWhateverWasAsked(t *testing.T) {
 			{"indented object labeled as a stream", lane.streamType, pretty.String(), false},
 			{"indented object labeled as a stream after white space", lane.streamType, "\r\n \n" + pretty.String(), false},
 			{"stream after much white space", "application/json", strings.Repeat("\n", 9000) + lane.stream, true},
+			{"stream after a byte order mark", lane.streamType, "\ufeff" + dataLines, true},
+			{"stream labeled as JSON after a byte order mark", "application/json", "\n\ufeff" + dataLines, true},
+			{"object after a byte order mark", "application/json", "\ufeff" + pretty.String(), false},
+			{"object labeled as a stream after a byte order mark", lane.streamType, "\ufeff\n" + pretty.String(), false},
+			{"stream without its last line end", lane.streamType, cutOff, true},
 			{"object after much white space", "application/json", strings.Repeat("\n", 9000) + pretty.String(), false},
 		} {
 			for _, how := range []struct{ asked, gzip bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
