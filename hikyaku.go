@@ -344,10 +344,9 @@ func SafeErr(err error) string { return logger.SafeErr(err) }
 func SafeURL(u *url.URL) string { return logger.SafeURL(u) }
 
 // ClientTLSConfig builds the outbound (proxy→backend) TLS config for the given
-// minimum version: nil in inspect builds (Go defaults) and a pinned floor in
-// hardened builds. Pass cfg.MinTLS(). Use it when constructing outbound HTTP
+// minimum version. Pass cfg.MinTLS(). Use it when constructing outbound HTTP
 // clients (e.g. startup backend probes) so they honor the same TLS floor the
-// hardened proxy enforces on live traffic.
+// proxy enforces on live traffic.
 func ClientTLSConfig(minVer uint16) *tls.Config {
 	return sectls.ClientConfig(minVer)
 }

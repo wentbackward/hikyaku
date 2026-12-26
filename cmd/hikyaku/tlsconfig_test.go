@@ -1,5 +1,3 @@
-//go:build hardened
-
 package main
 
 import (
@@ -9,10 +7,10 @@ import (
 	"github.com/wentbackward/hikyaku/internal/config"
 )
 
-func TestServerTLSConfig_HardenedDefaultsTLS13(t *testing.T) {
+func TestServerTLSConfig_DefaultsTLS13(t *testing.T) {
 	c := serverTLSConfig(&config.Config{})
 	if c == nil {
-		t.Fatal("hardened serverTLSConfig must not be nil")
+		t.Fatal("serverTLSConfig must not be nil")
 	}
 	if c.MinVersion != tls.VersionTLS13 {
 		t.Errorf("default MinVersion = %x, want TLS 1.3 (%x)", c.MinVersion, tls.VersionTLS13)

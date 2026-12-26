@@ -42,7 +42,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `max_response_line_mb` | integer | `16` | 1 to 4096; 0 is unset; *checked* | yes | Longest line of a streamed response, in MiB. A longer one cuts the stream off. The default is max_response_body_mb when that is smaller. |
 | `allow_plaintext` | boolean | `false` |  | yes | Allow the gateway to start without TLS. Only for a trusted network. *Hardened build:* Has no effect: the gateway always needs TLS. |
 | `tls` | block |  |  | see its settings | Certificate of the gateway. TLS is on when both files are set. |
-| `min_tls_version` | string | `1.3` | `1.2`, `1.3`; *checked* | restart | Lowest TLS version, for callers and for backends. Only the hardened build enforces it; the default build uses Go's own minimum. *Hardened build:* Enforced on both sides. |
+| `min_tls_version` | string | `1.3` | `1.2`, `1.3`; *checked* | restart | Lowest TLS version, for callers and for backends. |
 | `transport` | block |  |  | see its settings | The pool of connections to all backends. |
 | `drop_empty_content` | boolean | `false` |  | yes | Refuse a request with an empty message with 400. A backend and a route can override it. |
 

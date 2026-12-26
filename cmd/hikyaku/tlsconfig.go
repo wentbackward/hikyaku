@@ -1,5 +1,3 @@
-//go:build hardened
-
 package main
 
 import (
@@ -8,9 +6,9 @@ import (
 	"github.com/wentbackward/hikyaku/internal/config"
 )
 
-// serverTLSConfig returns the inbound (client→proxy) TLS config for hardened
-// builds: it pins the minimum TLS version to the configured floor (default 1.3,
-// tunable to 1.2 for lagging-infra clients). TLS 1.3 cipher suites are fixed by
+// serverTLSConfig returns the inbound (client→proxy) TLS config:
+// it pins the minimum TLS version to the configured floor (default 1.3, tunable
+// to 1.2 for lagging-infra clients). TLS 1.3 cipher suites are fixed by
 // Go; for a 1.2 floor Go's secure default suites apply.
 func serverTLSConfig(cfg *config.Config) *tls.Config {
 	// G402: configurable floor (default TLS 1.3, tunable to 1.2 for lagging

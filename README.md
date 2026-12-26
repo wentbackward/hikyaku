@@ -390,6 +390,7 @@ The hardened tag **compiles out** (not just disables) SIGUSR1 capture, log level
 - **[Logging and diagnostics](docs/logging.md)** — log levels, interaction IDs, request journal, hot reload
 - **[Metrics](docs/metrics.md)** — OTel/Prometheus metrics reference
 - **[Security](docs/security.md)** — threat model, transport, prompt-exposing features, hardened build
+- **[Upgrading](docs/upgrading.md)** — what changes for an existing configuration
 - **[Development](docs/development.md)** — building, testing, project structure
 
 ## License

@@ -1,5 +1,3 @@
-//go:build hardened
-
 package sectls
 
 import (
@@ -7,10 +5,10 @@ import (
 	"testing"
 )
 
-func TestClientConfig_HardenedPinsMinVersion(t *testing.T) {
+func TestClientConfig_PinsMinVersion(t *testing.T) {
 	c := ClientConfig(tls.VersionTLS13)
 	if c == nil {
-		t.Fatal("hardened ClientConfig must not be nil")
+		t.Fatal("ClientConfig must not be nil")
 	}
 	if c.MinVersion != tls.VersionTLS13 {
 		t.Errorf("MinVersion = %x, want TLS 1.3 (%x)", c.MinVersion, tls.VersionTLS13)

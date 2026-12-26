@@ -30,7 +30,6 @@ type info struct {
 	hardened        string   // how the hardened build differs
 	hardenedIgnores bool     // no effect in the hardened build
 	hardenedMax     *float64 // the limit there, when it is another
-	inspectIgnores  bool     // no effect in the default build
 }
 
 func limit(n float64) *float64 { return &n }
@@ -96,10 +95,8 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"max_response_line_mb": {text: "Longest line of a streamed response, in MiB. A longer one cuts the stream off. The default is max_response_body_mb when that is smaller.", min: limit(1), max: limit(MaxResponseBodyMBLimit), enforced: true},
 		"allow_plaintext": {text: "Allow the gateway to start without TLS. Only for a trusted network.",
 			hardened: "Has no effect: the gateway always needs TLS.", hardenedIgnores: true},
-		"tls": {text: "Certificate of the gateway. TLS is on when both files are set."},
-		"min_tls_version": {text: "Lowest TLS version, for callers and for backends. Only the hardened build enforces it; the default build uses Go's own minimum.",
-			values: minTLSVersions, enforced: true,
-			hardened: "Enforced on both sides.", inspectIgnores: true},
+		"tls":                {text: "Certificate of the gateway. TLS is on when both files are set."},
+		"min_tls_version":    {text: "Lowest TLS version, for callers and for backends.", values: minTLSVersions, enforced: true},
 		"transport":          {text: "The pool of connections to all backends."},
 		"drop_empty_content": {text: "Refuse a request with an empty message with 400. A backend and a route can override it."},
 	},

@@ -80,7 +80,7 @@ func main() {
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 0, // disabled — streaming responses can take minutes
 		IdleTimeout:  120 * time.Second,
-		TLSConfig:    serverTLSConfig(cfg), // nil (Go defaults) in inspect; TLS-min floor in hardened
+		TLSConfig:    serverTLSConfig(cfg), // the floor of server.min_tls_version
 	}
 
 	// ── Metrics server ─────────────────────────────────────────────────────

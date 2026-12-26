@@ -32,7 +32,7 @@ If neither condition is met, startup fails with a clear message pointing at both
 
 **In the hardened build, plaintext is not an option at all.** `allow_plaintext` is ignored: the gateway refuses to start without `server.tls.cert` + `key`, and a non-loopback metrics bind likewise requires TLS. See [Hardened build](#hardened-build).
 
-**Minimum TLS version.** `server.min_tls_version` sets the floor for both legs — `"1.3"` (default) or `"1.2"`. Only the hardened build enforces it; in the default build it has no effect and Go's own minimum (TLS 1.2) applies. Lower it to `"1.2"` only to accommodate clients or backends on lagging infrastructure — never below. This is a deliberate no-lock-in knob: hardened pins a strong default but does not strand operators who can't yet reach 1.3.
+**Minimum TLS version.** `server.min_tls_version` sets the floor for both legs — `"1.3"` (default) or `"1.2"`. Lower it to `"1.2"` only to accommodate clients or backends on lagging infrastructure — never below. This is a deliberate no-lock-in knob: the proxy pins a strong default but does not strand operators who can't yet reach 1.3.
 
 See [TLS with Tailscale](#tls-with-tailscale) for provisioning a cert on a tailnet.
 
@@ -40,10 +40,9 @@ See [TLS with Tailscale](#tls-with-tailscale) for provisioning a cert on a tailn
 
 Standard Go `net/http` transport with system CA bundle. Any backend `base_url` starting with `https://` uses TLS and verifies the server certificate (no `InsecureSkipVerify` anywhere). No additional configuration needed for Anthropic, OpenAI, or any other HTTPS-speaking backend.
 
-**Hardened build adds two outbound guarantees:**
+**Minimum TLS version** is pinned to `server.min_tls_version` (default 1.3) on the shared outbound transport. `http://` backends are unaffected — they never perform a handshake.
 
-- **OpenAI lane must be encrypted.** Any `type: openai` backend must have an `https://` base_url; an `http://` openai backend is rejected at startup. (The ollama and anthropic lanes are not constrained — local ollama/vLLM over `http://localhost` still works.)
-- **Minimum TLS version** is pinned to `server.min_tls_version` (default 1.3) on the shared outbound transport. `http://` backends are unaffected — they never perform a handshake — so this hardens any HTTPS backend without breaking local plaintext ones.
+**In the hardened build the OpenAI lane must be encrypted.** Any `type: openai` backend must have an `https://` base_url; an `http://` openai backend is rejected at startup. (The ollama and anthropic lanes are not constrained — local ollama/vLLM over `http://localhost` still works.)
 
 Every request the proxy makes to a backend goes through that one shared outbound transport: live requests, the load balancer's health, alive and metrics probes, the Ollama `/api/tags` model list, and the binary's startup probes. They all get the same TLS floor, the same `TransportFactory` an embedder injects, and no `HTTP_PROXY` consultation, so a backend is healthy to the balancer exactly when the proxy can reach it. Requests the proxy builds itself (`/api/tags`, startup probes) carry only the backend's own `api_key`, in its lane's header, and never follow a redirect, so the key is never replayed to a location the operator did not configure. A backend redirect on `/api/tags` reaches the caller as the backend sent it: its status and its `Location`, unchanged. Embedders reach the transport through `Server.OutboundTransport()` for backend requests of their own. A source-scan test (`outbound_transport_guard_test.go`) fails if non-test code uses Go's default client or transport, or builds an `http.Transport` anywhere but the two functions that build core's default.
 
@@ -257,7 +256,6 @@ In addition to compiling out the exposure features above, the hardened build **a
 |---|---|---|
 | Inbound TLS | Optional (`allow_plaintext` escape hatch) | **Mandatory** — refuses to start without `server.tls`; `allow_plaintext` ignored |
 | OpenAI-lane backend scheme | `http://` allowed | **`https://` required** for `type: openai` backends |
-| Minimum TLS version | Go default (`server.min_tls_version` has no effect) | Configurable floor, default **TLS 1.3** (`server.min_tls_version: "1.2"` to support lagging clients) |
 | Affinity key derivation | Unkeyed FNV-1a | **Keyed HMAC-SHA256** with a per-process random key (no precomputation/confirmation oracle) |
 | Request-buffer wiping | None (GC only) | Outbound body zeroed after forward; raw inbound body wiped early |
 | Process memory (Linux) | None | `mlockall` (no swap), `PR_SET_DUMPABLE=0` (no non-root ptrace), `RLIMIT_CORE=0` (no core dumps) |

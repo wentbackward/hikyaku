@@ -198,8 +198,6 @@ func (w *schemaWalk) setting(path string, typ reflect.Type, def reflect.Value, i
 		if i.hardenedMax != nil {
 			s.Max = cloneLimit(i.hardenedMax)
 		}
-	} else {
-		s.NoEffect = s.NoEffect || i.inspectIgnores
 	}
 	s.Reloadable = !slices.ContainsFunc(nonReloadable, func(f startupOnly) bool {
 		return f.path == path || strings.HasPrefix(f.path, path+".")
