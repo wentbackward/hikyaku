@@ -250,6 +250,7 @@ backends:
 - **A request without a login is refused.** It must carry exactly one non-empty `Authorization: Bearer` value, and must not name `Authorization` in its `Connection` header. Otherwise the proxy answers `401` with an Anthropic `authentication_error`, and the backend is not called.
 - **The proxy does not authenticate these callers.** `server.api_key` uses the same header, so the two cannot be combined. Restrict who can reach the proxy: a loopback bind, a private network, or a program that embeds the proxy and authenticates callers in another way.
 - **The proxy's own requests carry no login.** The startup probe, health probes and alive checks go out without a credential. A provider that answers them with `401` would be marked unhealthy, so in a group set `health_check.enabled: false`.
+- **Prefer a route with `backend:` to a group.** In a group, an answer such as `401` or `429` counts as a failure of the backend, although it concerns one person's login. Three in a row take the backend out of selection for everybody while another member is healthy.
 
 A configuration is refused, at load and on reload, when a backend with this setting:
 

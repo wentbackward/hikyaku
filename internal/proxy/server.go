@@ -1577,6 +1577,9 @@ func (c *captureCtx) write(t0 time.Time, resp capture.ResponseSnapshot) {
 	contain.DoInRequest(whereCapture, c.count, func() {
 		resp.Error = c.login.redactString(resp.Error)
 		resp.SSE = c.login.redactString(resp.SSE)
+		if resp.Truncated {
+			resp.SSE = c.login.trimCut(resp.SSE)
+		}
 		c.payload.Response = resp
 		c.payload.Timing = timing(t0)
 		if err := c.slot.Write(c.payload); err != nil {

@@ -82,6 +82,18 @@ func (l callerLogin) redactString(text string) string {
 	return strings.ReplaceAll(text, l.token(), redactedLogin)
 }
 
+// trimCut removes the start of the login's token from the end of text, which
+// was cut to size before it could be redacted.
+func (l callerLogin) trimCut(text string) string {
+	token := l.token()
+	for n := min(len(token), len(text)); n > 0; n-- {
+		if strings.HasSuffix(text, token[:n]) {
+			return text[:len(text)-n]
+		}
+	}
+	return text
+}
+
 // redactErr returns err, or, when its text quotes the login, an error with
 // the same text redacted. Classify err before: the result does not wrap it.
 func (l callerLogin) redactErr(err error) error {
