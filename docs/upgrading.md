@@ -38,7 +38,8 @@ still loads.
   (it was 3 seconds, which is still the default).
 - **New warnings, which will become errors.** A backend `id` that is used more than
   once, the name of a group or route that does not exist, and an `auto_route` that
-  leads to another `auto_route` are named in the log at the start. A later version will refuse them. `CONFIG_STRICT=true` does so now
+  leads to another `auto_route` are named in the log at the start. A later
+  version will refuse them. `CONFIG_STRICT=true` does so now
   ([strict mode](configuration.md#strict-mode)).
 - **Success and timeout rates of a backend cover only the `flow_tracking` window.**
   They covered everything since the start of the proxy; now the window, by default

@@ -8,5 +8,5 @@ const maxSeconds = 100 * 365 * 24 * 3600
 
 // seconds returns n seconds, n being a number from the configuration.
 func seconds(n int) time.Duration {
-	return time.Duration(min(n, maxSeconds)) * time.Second
+	return time.Duration(min(int64(n), maxSeconds)) * time.Second
 }
