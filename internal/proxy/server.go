@@ -1313,7 +1313,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 
 	// ── Protocol-specific param translation ────────────────────────────────
-	translateParams(body, backend, isStreaming)
+	translateParams(body, backend, route, isStreaming)
 
 	// ── Re-nest Ollama sampling params under body["options"] ──────────────
 	// Ollama expects temperature, top_p, etc. inside an "options" sub-object.
@@ -2298,7 +2298,8 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 // translateParams handles backend-specific parameter translation in-place.
-func translateParams(body map[string]interface{}, backend *config.Backend, isStreaming bool) {
+// route is nil for a model without one.
+func translateParams(body map[string]interface{}, backend *config.Backend, route *config.Route, isStreaming bool) {
 	// Inject include_usage for OpenAI streaming so token counts arrive.
 	// Without a stream, which a route can turn off, OpenAI refuses the options.
 	if backend.Type == "openai" && !isStreaming {
@@ -2315,7 +2316,13 @@ func translateParams(body map[string]interface{}, backend *config.Backend, isStr
 
 	// enable_thinking translation
 	enableThinking, hasThinking := body["enable_thinking"]
-	thinkingBudget, _ := body["thinking_budget"].(float64)
+	var thinkingBudget int
+	switch n := body["thinking_budget"].(type) {
+	case float64: // from a caller
+		thinkingBudget = int(n)
+	case int: // from the route
+		thinkingBudget = n
+	}
 	delete(body, "enable_thinking")
 	delete(body, "thinking_budget")
 
@@ -2332,24 +2339,61 @@ func translateParams(body map[string]interface{}, backend *config.Backend, isStr
 
 		case "anthropic":
 			if et, _ := enableThinking.(bool); et {
-				budget := int(thinkingBudget)
-				if budget == 0 {
-					if mt, _ := body["max_tokens"].(float64); mt > 0 {
-						budget = int(mt)
-					}
-				}
-				if budget == 0 {
-					budget = 8000
-				}
-				body["thinking"] = map[string]interface{}{
-					"type":          "enabled",
-					"budget_tokens": budget,
-				}
-				// Anthropic requires temperature=1 when thinking is enabled
-				body["temperature"] = 1.0
+				enableAnthropicThinking(body, thinkingBudget, route)
 			}
 		}
 	}
+}
+
+// enableAnthropicThinking turns thinking on in the form the route's model takes
+// (thinking_form). There is no rule by which to tell that from a model's name.
+//
+// A caller who thinks already keeps their own "thinking", which says more than
+// the route does, unless the model refuses its form or the route clamps the
+// budget. The sampling parameters are set to what goes with thinking.
+func enableAnthropicThinking(body map[string]interface{}, budget int, route *config.Route) {
+	sent, _ := body["thinking"].(map[string]interface{})
+	kind, _ := sent["type"].(string)
+
+	if route != nil && route.ThinkingForm == "adaptive" {
+		if kind != "adaptive" {
+			thinking := map[string]interface{}{"type": "adaptive"}
+			if display, ok := sent["display"]; ok {
+				thinking["display"] = display
+			}
+			body["thinking"] = thinking
+		}
+		// Such models refuse any but the default values.
+		for _, k := range []string{"temperature", "top_p", "top_k"} {
+			delete(body, k)
+		}
+		return
+	}
+
+	budgetClamped := false
+	if route != nil {
+		_, budgetClamped = route.Clamp["thinking_budget"]
+	}
+	if (kind == "enabled" || kind == "adaptive") && !budgetClamped {
+		if _, ok := body["temperature"]; ok {
+			body["temperature"] = 1.0
+		}
+		return
+	}
+	if budget == 0 {
+		if mt, _ := body["max_tokens"].(float64); mt > 0 {
+			budget = int(mt)
+		}
+	}
+	if budget == 0 {
+		budget = 8000
+	}
+	body["thinking"] = map[string]interface{}{
+		"type":          "enabled",
+		"budget_tokens": budget,
+	}
+	// Anthropic requires temperature=1 when thinking is enabled
+	body["temperature"] = 1.0
 }
 
 // clampThinking makes a clamp of enable_thinking hold against the other names a

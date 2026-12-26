@@ -421,12 +421,45 @@ The proxy translates `enable_thinking` and `thinking_budget` to the correct back
 | Backend type | Translation |
 |---|---|
 | `openai` (vLLM/Qwen) | `chat_template_kwargs.enable_thinking` |
-| `anthropic` | `thinking.type: "enabled"` + `thinking.budget_tokens`; for `false`, nothing |
+| `anthropic` | `thinking.type: "enabled"` + `thinking.budget_tokens`, or `thinking.type: "adaptive"` ([below](#thinking_form-budget-or-adaptive)); for `false`, nothing |
 | `ollama` | nothing, except for a `clamp` (below) |
 
 A `clamp` of `enable_thinking` also holds against these other names: `thinking`, `chat_template_kwargs.enable_thinking` and, for Ollama, `think`. What contradicts the clamp is removed from the request. It does not cover any other parameter by which a model may think more or less, such as `reasoning_effort` or `chat_template_kwargs.thinking`: clamp or `inject` those yourself. For Ollama, `enable_thinking: false` sends `think: false`.
 
 On an `anthropic` backend, `clamp: {enable_thinking: false}` means that the caller cannot turn thinking on. The model's own default then applies, and some models think by default. For a model that accepts it, turn thinking off with `clamp: {enable_thinking: false, thinking: {type: disabled}}`; other models answer that with a `400`. Claude Sonnet 5.5 takes `{type: between_tools}` instead.
+
+#### `thinking_form`: budget or adaptive
+
+Anthropic models take thinking in one of two forms, and most refuse the other with a `400`. The route says which one `enable_thinking: true` is sent in:
+
+| `thinking_form` | Sent | For |
+|---|---|---|
+| `budget` (default) | `thinking: {type: enabled, budget_tokens: <thinking_budget>}` and `temperature: 1` | models up to Claude 4.5, such as Claude Haiku 4.5 |
+| `adaptive` | `thinking: {type: adaptive}`, without `temperature`, `top_p` and `top_k` | Claude 4.6 and later |
+
+As of December 2026, Claude Opus 4.6 and Sonnet 4.6 still take a budget, but Anthropic calls it deprecated; later models refuse it. See [Anthropic's documentation](https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking) for the current list. The proxy does not guess the form from the model's name.
+
+An adaptive model decides itself how much it thinks, so `thinking_budget` is not sent to it. Set the effort instead:
+
+```yaml
+  - virtual_model: claude-*
+    backend: anthropic
+    thinking_form: adaptive
+    defaults:
+      enable_thinking: true
+    inject:
+      output_config: {effort: high}
+
+  - virtual_model: claude-haiku-4-5*
+    backend: anthropic
+    defaults:
+      enable_thinking: true
+      thinking_budget: 8000        # at least 1024, and less than max_tokens
+```
+
+Set `thinking_budget` with the form `budget`: without it the caller's whole `max_tokens` is sent as the budget, which Anthropic refuses.
+
+A caller who sends `thinking` that is on keeps it as it is, also when the route clamps `enable_thinking: true`. There are two exceptions: with `thinking_form: adaptive` a budget becomes `{type: adaptive}`, and with the form `budget` a clamped `thinking_budget` replaces the caller's `thinking`.
 
 ### Per-route system prompt and body injection
 

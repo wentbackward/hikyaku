@@ -1405,3 +1405,17 @@ func TestParseWithLookup_NilLookupIsRefused(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNilLookup", err)
 	}
 }
+
+func TestThinkingForm(t *testing.T) {
+	doc := func(line string) string {
+		return "server: {allow_plaintext: true}\nbackends: [{id: b, type: anthropic, base_url: \"https://127.0.0.1:1\"}]\nroutes: [{virtual_model: m, backend: b" + line + "}]\n"
+	}
+	for line, want := range map[string]string{"": "budget", ", thinking_form: budget": "budget", ", thinking_form: adaptive": "adaptive", ", thinking_form: Adaptive": ""} {
+		cfg, err := Load(writeTemp(t, doc(line)))
+		if (err == nil) != (want != "") {
+			t.Errorf("%q: error %v", line, err)
+		} else if err == nil && cfg.Routes[0].ThinkingForm != want {
+			t.Errorf("%q: form %q, want %q", line, cfg.Routes[0].ThinkingForm, want)
+		}
+	}
+}

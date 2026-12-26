@@ -251,6 +251,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | `context_length` | integer | `0` | 0 or more | yes | Context length in tokens that /v1/models shows for the route. 0 shows none. |
 | `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. |
 | `clamp` | map of any value |  |  | yes | Request parameters that replace what the caller sends. |
+| `thinking_form` | string | `budget` | `budget`, `adaptive`; *checked* | yes | How enable_thinking: true is sent to an anthropic backend: as a number of tokens (thinking_budget), or adaptive for models that decide themselves how much they think and refuse a budget. |
 | `auto_route` | block |  |  | yes | Picks one of two other routes by the content of the request. This route's other settings are then not used. |
 | `system_prompt` | block |  |  | yes | Changes the system prompt. |
 | `inject` | map of any value |  |  | yes | Merged into the request body, replacing what is there; for parameters that defaults and clamp do not cover. |

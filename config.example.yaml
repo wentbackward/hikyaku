@@ -213,4 +213,4 @@ routes:
     defaults:
       max_tokens: 8192
       enable_thinking: true
-      thinking_budget: 8000
+      thinking_budget: 8000     # at least 1024, less than max_tokens; see thinking_form in docs/configuration.md for newer models

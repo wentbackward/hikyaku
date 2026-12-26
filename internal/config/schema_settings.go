@@ -38,6 +38,7 @@ var (
 	backendTypes   = []string{"openai", "anthropic", "ollama"}
 	urlJoins       = []string{"openai", "rfc3986"}
 	minTLSVersions = []string{"1.2", "1.3"}
+	thinkingForms  = []string{"budget", "adaptive"}
 	loopModes      = []string{StreamLoopAbort, StreamLoopShadow, StreamLoopOff}
 )
 
@@ -231,15 +232,17 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"rename": {text: "New names of headers, by their old one. A credential header is neither renamed nor the new name; Accept-Encoding and headers that belong to one connection cannot be the new name."},
 	},
 	reflect.TypeOf(Route{}): {
-		"virtual_model":      {text: "The model name callers use. A * at its end makes the route serve a family of models: every name with that beginning that no other route has.", required: true},
-		"examples":           {text: "For a family: model names of it that /v1/models shows."},
-		"alias":              {text: "Further names for the same route.", alsoAccepts: "one name"},
-		"backend":            {text: "Backend that serves the route.", ref: RefBackend, enforced: true},
-		"backend_group":      {text: "Group that serves the route, instead of one backend.", ref: RefGroup},
-		"real_model":         {text: "Model name sent to the backend. A family has none: the name the caller sends is used.", defaultNote: "virtual_model"},
-		"context_length":     {text: "Context length in tokens that /v1/models shows for the route. 0 shows none.", min: limit(0)},
-		"defaults":           {text: "Request parameters used when the caller does not send them."},
-		"clamp":              {text: "Request parameters that replace what the caller sends."},
+		"virtual_model":  {text: "The model name callers use. A * at its end makes the route serve a family of models: every name with that beginning that no other route has.", required: true},
+		"examples":       {text: "For a family: model names of it that /v1/models shows."},
+		"alias":          {text: "Further names for the same route.", alsoAccepts: "one name"},
+		"backend":        {text: "Backend that serves the route.", ref: RefBackend, enforced: true},
+		"backend_group":  {text: "Group that serves the route, instead of one backend.", ref: RefGroup},
+		"real_model":     {text: "Model name sent to the backend. A family has none: the name the caller sends is used.", defaultNote: "virtual_model"},
+		"context_length": {text: "Context length in tokens that /v1/models shows for the route. 0 shows none.", min: limit(0)},
+		"defaults":       {text: "Request parameters used when the caller does not send them."},
+		"clamp":          {text: "Request parameters that replace what the caller sends."},
+		"thinking_form": {text: "How enable_thinking: true is sent to an anthropic backend: as a number of tokens (thinking_budget), or adaptive for models that decide themselves how much they think and refuse a budget.",
+			values: thinkingForms, enforced: true},
 		"auto_route":         {text: "Picks one of two other routes by the content of the request. This route's other settings are then not used."},
 		"system_prompt":      {text: "Changes the system prompt."},
 		"inject":             {text: "Merged into the request body, replacing what is there; for parameters that defaults and clamp do not cover."},

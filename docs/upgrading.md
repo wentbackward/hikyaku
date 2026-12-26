@@ -25,6 +25,16 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
   having been asked for its token counts. `null` now counts as not given, so the
   route's `defaults` and the endpoint's own default apply. A `stream` or
   `stream_options` in other letters (`Stream`) is dropped.
+- **`thinking_form: adaptive` on a route** is for Anthropic models that refuse a
+  thinking budget, which is all after Claude 4.6
+  ([how](configuration.md#thinking_form-budget-or-adaptive)). Without it
+  `enable_thinking: true` is sent as before, and those models answer with a `400`.
+- **A caller's own `thinking` stays when the route turns thinking on.** A clamp of
+  `enable_thinking: true` replaced it, budget and all, by the route's. If the
+  route's budget must hold, clamp `thinking_budget` as well.
+- **`thinking_budget` in a route's `defaults` or `clamp` works.** It was ignored: the
+  caller's `max_tokens` was sent as the budget, or 8000. Check that yours is at least
+  1024 and less than `max_tokens`; Anthropic refuses other values.
 - **`stream_options` is removed from an OpenAI request without a stream,** where
   OpenAI refuses it. So a route can turn streaming off for clients that send it.
 - **A `model` in a route's `inject`** is now the real model in usage events and

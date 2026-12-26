@@ -222,6 +222,7 @@ type Route struct {
 	ContextLength    int                    `yaml:"context_length"` // shown in /v1/models; 0 = not shown
 	Defaults         map[string]interface{} `yaml:"defaults"`
 	Clamp            map[string]interface{} `yaml:"clamp"`
+	ThinkingForm     string                 `yaml:"thinking_form"` // how enable_thinking is sent to an anthropic backend: budget (default) | adaptive
 	AutoRoute        *AutoRoute             `yaml:"auto_route"`
 	SystemPrompt     SystemPromptOp         `yaml:"system_prompt"`      // optional pre-send mutation of the system prompt
 	Inject           map[string]interface{} `yaml:"inject"`             // deep-merged into the body before send; route wins per leaf key
@@ -636,6 +637,11 @@ func applyDefaults(cfg *Config, set explicitPorts) {
 			cfg.Backends[i].BaseURL = u.String()
 		}
 	}
+	for i := range cfg.Routes {
+		if cfg.Routes[i].ThinkingForm == "" {
+			cfg.Routes[i].ThinkingForm = "budget"
+		}
+	}
 	for name, g := range cfg.Groups {
 		if g == nil {
 			cfg.Groups[name] = &GroupConfig{}
@@ -760,6 +766,9 @@ func validateRoutes(routes []Route, backendIDs map[string]bool) error {
 		seen[r.VirtualModel] = true
 		if err := validateFamily(r); err != nil {
 			return err
+		}
+		if !slices.Contains(thinkingForms, r.ThinkingForm) {
+			return errorf("route %q: thinking_form must be budget or adaptive, got %q", logSafe(r.VirtualModel), logSafe(r.ThinkingForm))
 		}
 
 		// backend: and backend_group: are mutually exclusive
