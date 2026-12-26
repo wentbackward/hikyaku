@@ -14,6 +14,15 @@ const MaxFamilyModelBytes = 256
 // sends goes to the backend as it is.
 func (r *Route) Family() bool { return strings.HasSuffix(r.VirtualModel, "*") }
 
+// RealModelText says in a log which model name the route sends to its backend,
+// unless its inject sets another.
+func (r *Route) RealModelText() string {
+	if r.Family() {
+		return "the caller's model"
+	}
+	return cmp.Or(r.RealModel, r.VirtualModel)
+}
+
 // covers reports whether model belongs to the family r. A name with a "*"
 // never does, so the pattern itself is no model.
 func (r *Route) covers(model string) bool {

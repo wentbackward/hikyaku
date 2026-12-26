@@ -71,3 +71,20 @@ routes:
 		t.Error("a family's pattern is accepted as a model")
 	}
 }
+
+// The start and reload logs name the model that the backend gets, also for a
+// route without a real_model.
+func TestRoute_RealModelText(t *testing.T) {
+	for _, tc := range []struct {
+		route Route
+		want  string
+	}{
+		{Route{VirtualModel: "plain", Alias: []string{"nick"}}, "plain"},
+		{Route{VirtualModel: "plain", RealModel: "real"}, "real"},
+		{Route{VirtualModel: "claude-*"}, "the caller's model"},
+	} {
+		if got := tc.route.RealModelText(); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.route.VirtualModel, got, tc.want)
+		}
+	}
+}
