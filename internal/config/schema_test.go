@@ -298,6 +298,7 @@ func TestSchema_KnownDefaults(t *testing.T) {
 		"defenders.stream_loop_detection.channels.reasoning.threshold":          0.4,
 		"defenders.stream_loop_detection.channels.content.mode":                 "shadow",
 		"defenders.stream_loop_detection.samples.max_samples":                   100,
+		"defenders.zero_content_detection.min_user_content_chars":               1,
 		"defenders.zero_content_detection.min_total_input_tokens":               2000,
 		"groups.*.monitoring.alive.interval_seconds":                            60,
 		"routes[].defenders.stream_loop_detection.channels.reasoning.threshold": nil, // inherited

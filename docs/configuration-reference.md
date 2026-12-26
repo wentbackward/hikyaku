@@ -105,7 +105,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `loop_detection` | any |  |  | yes | Removed, and ignored. Use stream_loop_detection. |
-| `zero_content_detection` | block |  |  | yes | Refuses a large request whose last user message is almost empty. Without this block the check is on with its defaults. |
+| `zero_content_detection` | block |  |  | yes | Refuses a large request whose last user message is empty. Without this block the check is on with its defaults. |
 | `stream_loop_detection` | block |  |  | yes | Ends a streamed answer that repeats itself. |
 
 ## `defenders.zero_content_detection`
@@ -113,8 +113,8 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
-| `min_user_content_chars` | integer | `10` | 0 or more; 0 is unset | yes | A last user message with fewer bytes counts as almost empty. |
-| `min_total_input_tokens` | integer | `2000` | 0 or more; 0 is unset | yes | Estimated size of the whole request, in tokens, from which it is refused. |
+| `min_user_content_chars` | integer | `1` | 0 or more; 0 is unset | yes | A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does. |
+| `min_total_input_tokens` | integer | `2000` | 0 or more; 0 is unset | yes | Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not. |
 | `action` | string | `refuse_400` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
 
 ## `defenders.stream_loop_detection`
@@ -227,15 +227,15 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `loop_detection` | any |  |  | yes | Removed, and ignored. Use stream_loop_detection. |
-| `zero_content_detection` | block |  |  | yes | Refuses a large request whose last user message is almost empty. |
+| `zero_content_detection` | block |  |  | yes | Refuses a large request whose last user message is empty. |
 
 ## `backends[].defenders.zero_content_detection`
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
-| `min_user_content_chars` | integer |  | 0 or more | yes | A last user message with fewer bytes counts as almost empty. |
-| `min_total_input_tokens` | integer |  | 0 or more | yes | Estimated size of the whole request, in tokens, from which it is refused. |
+| `min_user_content_chars` | integer |  | 0 or more | yes | A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does. |
+| `min_total_input_tokens` | integer |  | 0 or more | yes | Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not. |
 | `action` | string |  | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
 
 ## `routes[]`
@@ -285,7 +285,7 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `loop_detection` | any |  |  | yes | Removed, and ignored. Use stream_loop_detection. |
-| `zero_content_detection` | block |  |  | yes | Refuses a large request whose last user message is almost empty. |
+| `zero_content_detection` | block |  |  | yes | Refuses a large request whose last user message is empty. |
 | `stream_loop_detection` | block |  |  | yes | Ends a streamed answer that repeats itself. Each setting left out keeps its global value. |
 
 ## `routes[].defenders.zero_content_detection`
@@ -293,8 +293,8 @@ Every setting, generated from the code that loads it. How to use them is in
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
 | `enabled` | boolean | `false` |  | yes | Turn the check on. A zero_content_detection block without it turns the check off, on a route too. |
-| `min_user_content_chars` | integer | from `defenders.zero_content_detection.min_user_content_chars` | 0 or more; 0 is unset | yes | A last user message with fewer bytes counts as almost empty. |
-| `min_total_input_tokens` | integer | from `defenders.zero_content_detection.min_total_input_tokens` | 0 or more; 0 is unset | yes | Estimated size of the whole request, in tokens, from which it is refused. |
+| `min_user_content_chars` | integer | from `defenders.zero_content_detection.min_user_content_chars` | 0 or more; 0 is unset | yes | A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does. |
+| `min_total_input_tokens` | integer | from `defenders.zero_content_detection.min_total_input_tokens` | 0 or more; 0 is unset | yes | Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not. |
 | `action` | string | from `defenders.zero_content_detection.action` | `refuse_400`, `inject_minimal_response` | yes | What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off. |
 
 ## `routes[].defenders.stream_loop_detection`

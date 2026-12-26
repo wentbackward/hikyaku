@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
 // Levels 1 and 2 never log request or response content: no prompt, system
@@ -93,5 +95,20 @@ func TestLog_UpstreamErrorBodyOnlyAtBodyLevel(t *testing.T) {
 	}
 	if !strings.Contains(run.log, "reason=malformed_MIME_header_line>") {
 		t.Errorf("levels 0-2 should name a known transport failure:\n%s", run.log)
+	}
+}
+
+// Level 4 logs a system prompt that the client sends as a list, as it does one
+// sent as a string.
+func TestLog_ContentLevelHasASystemPromptInAList(t *testing.T) {
+	t.Setenv("LOG_LEVEL", "4")
+	logger.Reload()
+	t.Cleanup(func() { t.Setenv("LOG_LEVEL", ""); logger.Reload() })
+	up := newLoginUpstream(t, nil)
+	s := newCredServer(t, up.URL, "anthropic", "\n  log_level: 4", "", "")
+	logged := captureLog(t)
+	serveLogin(s, "/v1/messages", `{"model":"m","system":[{"type":"text","text":"Be brief."}],"messages":[]}`, nil)
+	if !strings.Contains(logged.String(), "role=system | Be brief.") {
+		t.Errorf("no system prompt in the log:\n%s", logged)
 	}
 }

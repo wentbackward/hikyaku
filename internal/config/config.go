@@ -982,7 +982,7 @@ type RouteDefenderConfig struct {
 func (c *Config) GetZeroContentDetection(route *Route) ZeroContentDetectionConfig {
 	cfg := ZeroContentDetectionConfig{
 		Enabled:             true,
-		MinUserContentChars: 10,
+		MinUserContentChars: 1,
 		MinTotalInputTokens: 2000,
 		Action:              "refuse_400",
 	}

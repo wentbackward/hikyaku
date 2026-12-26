@@ -29,6 +29,7 @@ type Metrics struct {
 	StreamRatio              metric.Float64Histogram // stream loop detection: deflate ratio per evaluated window
 	StreamLoopTrips          metric.Int64Counter     // stream loop detection: trips by mode
 	ResponseTooLarge         metric.Int64Counter     // responses refused or cut off at a decoded response cap
+	ZeroContentBlocked       metric.Int64Counter     // requests stopped by zero-content detection
 	PanicsRecovered          metric.Int64Counter     // panics that ended one piece of work instead of the process
 }
 
@@ -168,6 +169,13 @@ func New(provider metric.MeterProvider) (*Metrics, error) {
 		return nil, err
 	}
 
+	zeroContent, err := meter.Int64Counter("hikyaku_zero_content_blocked_total",
+		metric.WithDescription("Large requests stopped because their last user message is empty, by route"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	panics, err := meter.Int64Counter("hikyaku_panics_recovered_total",
 		metric.WithDescription("Panics the proxy recovered from, by the piece of work they ended"),
 	)
@@ -191,6 +199,7 @@ func New(provider metric.MeterProvider) (*Metrics, error) {
 		StreamRatio:              streamRatio,
 		StreamLoopTrips:          loopTrips,
 		ResponseTooLarge:         tooLarge,
+		ZeroContentBlocked:       zeroContent,
 		PanicsRecovered:          panics,
 	}, nil
 }

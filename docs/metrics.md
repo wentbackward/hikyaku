@@ -19,6 +19,7 @@ All metrics are exported via OpenTelemetry with a Prometheus exporter. Default e
 | `hikyaku_stream_ratio` | Histogram | `route`, `backend`, `channel` | Stream loop detection: deflate ratio of each measured output window |
 | `hikyaku_stream_loop_trips_total` | Counter | `route`, `backend`, `channel`, `mode` | Stream loop detection trips |
 | `hikyaku_response_too_large_total` | Counter | `backend`, `model`, `limit` | Upstream responses refused or cut off at a [decoded response cap](security.md#response-size-caps); `limit` is `body` (`server.max_response_body_mb`) or `line` (`server.max_response_line_mb`) |
+| `hikyaku_zero_content_blocked_total` | Counter | `route` | Large requests stopped by [zero-content detection](configuration.md#request-defenders) because their last user message is empty |
 | `hikyaku_panics_recovered_total` | Counter | `where` | Panics the proxy recovered from, by the piece of work they ended ([values](security.md#faults-in-the-proxy)). Any increase is a bug to report |
 
 ## Token counters

@@ -4,115 +4,69 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"net/http"
-	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/msgcontent"
 )
 
-// getLastUserMessage extracts the last user role message from the messages array.
-// Works for both OpenAI ("messages") and Anthropic ("messages").
-func getLastUserMessage(body map[string]interface{}) interface{} {
-	msgs, ok := body["messages"].([]interface{})
-	if !ok || len(msgs) == 0 {
-		return nil
-	}
+const zeroContentMessage = "request blocked: the last user message is empty or too short for a request of this size (zero_content_detection)"
 
-	// Walk backwards to find the last user message
+// lastUserMessage returns the last message with role user, nil without one.
+func lastUserMessage(body map[string]interface{}) map[string]interface{} {
+	msgs, _ := body["messages"].([]interface{})
 	for i := len(msgs) - 1; i >= 0; i-- {
-		msg, ok := msgs[i].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		role, _ := msg["role"].(string)
-		if role == "user" {
+		if msg, ok := msgs[i].(map[string]interface{}); ok && msg["role"] == "user" {
 			return msg
 		}
 	}
 	return nil
 }
 
-// getMessageContent extracts the content field from a message.
-func getMessageContent(msg interface{}) string {
-	msgMap, ok := msg.(map[string]interface{})
-	if !ok {
-		return ""
+// refuseZeroContent answers a large request whose last user message has next
+// to nothing in it, by zero_content_detection of the route, and reports
+// whether it did. models is the request's model pair, safe to log.
+func (s *Server) refuseZeroContent(ctx context.Context, w http.ResponseWriter, rid, protocol, models string, cfg *config.Config, route *config.Route, body map[string]interface{}) bool {
+	zc := cfg.GetZeroContentDetection(route)
+	if !zc.Enabled || (zc.Action != "refuse_400" && zc.Action != "inject_minimal_response") {
+		return false
 	}
-	content, _ := msgMap["content"].(string)
-	return content
-}
-
-// checkZeroContent determines if the request has negligible user content
-// relative to its total size.
-func checkZeroContent(body map[string]interface{}, cfg config.ZeroContentDetectionConfig) bool {
-	if !cfg.Enabled {
+	msg := lastUserMessage(body)
+	if msg == nil {
+		return false
+	}
+	text, other := msgcontent.Measure(msg)
+	if other || text >= zc.MinUserContentChars {
+		return false
+	}
+	size := estimateTokens(body)
+	if size < zc.MinTotalInputTokens {
 		return false
 	}
 
-	lastUserMsg := getLastUserMessage(body)
-	if lastUserMsg == nil {
-		return false
+	log.Printf("[proxy] [%s] zero_content_detection: action=%s model=%s user_content=%d (minimum %d bytes) messages=%d tokens (limit %d)",
+		rid, zc.Action, models, text, zc.MinUserContentChars, size, zc.MinTotalInputTokens)
+	label := unroutedLoopRoute
+	if route != nil {
+		label = route.VirtualModel // canonical name, not an alias
+	}
+	if s.metrics != nil {
+		s.metrics.ZeroContentBlocked.Add(ctx, 1, metric.WithAttributes(attribute.String("route", label)))
 	}
 
-	content := getMessageContent(lastUserMsg)
-	stripped := strings.TrimSpace(content)
-	if len(stripped) >= cfg.MinUserContentChars {
-		return false
+	w.Header().Set("X-hikyaku-defender", "zero_content_blocked")
+	if zc.Action == "refuse_400" {
+		protocolError(w, protocol, "defender", zeroContentMessage, http.StatusBadRequest)
+		return true
 	}
-
-	// Estimate total input size roughly (bytes / 4 ≈ tokens)
-	totalBytes := 0
-	msgs, ok := body["messages"].([]interface{})
-	if ok {
-		for _, m := range msgs {
-			if msgMap, ok := m.(map[string]interface{}); ok {
-				if c, ok := msgMap["content"].(string); ok {
-					totalBytes += len(c)
-				}
-				// Also count tool_calls, function_call, etc.
-				if tc, ok := msgMap["tool_calls"].([]interface{}); ok {
-					totalBytes += len(fmt.Sprint(tc))
-				}
-			}
-		}
-	}
-
-	minTokens := cfg.MinTotalInputTokens
-	if minTokens == 0 {
-		minTokens = 2000
-	}
-
-	return totalBytes/4 >= minTokens
-}
-
-// applyZeroContent handles the zero-content detection action.
-// Returns (shortCircuit, statusCode, responseBody).
-func applyZeroContent(action string) (shortCircuit bool, statusCode int, responseBody string) {
-	switch action {
-	case "refuse_400":
-		return true, http.StatusBadRequest,
-			`{"error":{"message":"request blocked: minimal user content in a large payload. Add meaningful content or reduce system/tool overhead.","type":"defender"},"code":400}`
-
-	case "inject_minimal_response":
-		return true, http.StatusOK,
-			fmt.Sprintf(`{"id":"def-zero-content","object":"chat.completion","created":%d,"model":"","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"length"}]}`, time.Now().Unix())
-
-	default:
-		return false, 0, ""
-	}
-}
-
-// checkDefenders runs the pre-routing request defenders.
-// Returns (shortCircuit, statusCode, responseBody, defenderHeader).
-func checkDefenders(cfg *config.Config, route *config.Route, body map[string]interface{}) (shortCircuit bool, statusCode int, responseBody, defenderHeader string) {
-	zcCfg := cfg.GetZeroContentDetection(route)
-	if checkZeroContent(body, zcCfg) {
-		short, status, resp := applyZeroContent(zcCfg.Action)
-		if short {
-			return true, status, resp, "zero_content_blocked"
-		}
-	}
-	return false, 0, "", ""
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"id":"def-zero-content","object":"chat.completion","created":%d,"model":"","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"length"}]}`, time.Now().Unix())
+	return true
 }

@@ -438,11 +438,11 @@ routes:
 
 - Exactly zero or one of `prepend`, `append`, `replace` may be set. Multiple = config fails to load.
 - Applies to chat-style endpoints only:
-  - OpenAI / Ollama: targets `messages[]` with `role=system`. If no system message exists, one is created at index 0.
-  - Anthropic: targets the top-level `body.system`. If `system` is an array of content blocks, `prepend` / `append` add a `{"type":"text","text":...}` block at the appropriate end; `replace` swaps to a string.
+  - OpenAI / Ollama: targets the content of the first message in `messages[]` with `role=system`. If no system message exists, one is created at index 0.
+  - Anthropic: targets the top-level `body.system`.
+- If the system prompt is an array of content blocks, `prepend` / `append` add a `{"type":"text","text":...}` block at the appropriate end; `replace` swaps to a string.
 - Skipped silently on completion / embedding / tags endpoints (no system concept).
 - Strings are literal — no templating, no env-var expansion, no interpolation. Keep it boring on purpose.
-- Multimodal (array-typed) message content for OpenAI/Ollama is left untouched in this release.
 
 **`inject` semantics**
 
@@ -755,7 +755,7 @@ tokens. Each has a global default and a per-route override:
 defenders:                      # global defaults
   zero_content_detection:
     enabled: true
-    min_user_content_chars: 10
+    min_user_content_chars: 1     # default: refuse only an empty message
     min_total_input_tokens: 2000
     action: refuse_400
   stream_loop_detection:
@@ -772,10 +772,15 @@ routes:
         enabled: false
 ```
 
-- **Zero-content detection** (pre-routing) — rejects requests where the
-  user content is trivial relative to the total payload size. Prevents
-  burning tokens on empty prompts wrapped in massive system/tool
-  definitions. On unless disabled.
+- **Zero-content detection** (pre-routing) — refuses a large request whose
+  last user message has nothing in it, before it costs tokens. On unless
+  disabled. An image, a document, a tool result or any other part that is
+  not text counts as content. A higher `min_user_content_chars` also refuses
+  short answers such as "yes" in a long conversation. The refusal is a 400 in
+  the error format of the caller's API, with the header
+  `X-hikyaku-defender: zero_content_blocked`. Each one is a line in the log
+  (request id, model and sizes, never content) and counts in
+  `hikyaku_zero_content_blocked_total` ([metrics](metrics.md)).
 - **Stream loop detection** (response side) — ends a streamed response
   whose output has degenerated into repetition. Off unless enabled. See
   below.

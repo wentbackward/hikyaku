@@ -126,18 +126,18 @@ var settingInfo = map[reflect.Type]map[string]info{
 	},
 	reflect.TypeOf(DefenderConfig{}): {
 		"loop_detection":         {text: "Removed, and ignored. Use stream_loop_detection.", noEffect: true},
-		"zero_content_detection": {text: "Refuses a large request whose last user message is almost empty. Without this block the check is on with its defaults."},
+		"zero_content_detection": {text: "Refuses a large request whose last user message is empty. Without this block the check is on with its defaults."},
 		"stream_loop_detection":  {text: "Ends a streamed answer that repeats itself."},
 	},
 	reflect.TypeOf(RouteDefenderConfig{}): {
 		"loop_detection":         {text: "Removed, and ignored. Use stream_loop_detection.", noEffect: true},
-		"zero_content_detection": {text: "Refuses a large request whose last user message is almost empty."},
+		"zero_content_detection": {text: "Refuses a large request whose last user message is empty."},
 		"stream_loop_detection":  {text: "Ends a streamed answer that repeats itself. Each setting left out keeps its global value."},
 	},
 	reflect.TypeOf(ZeroContentDetectionConfig{}): {
 		"enabled":                {text: "Turn the check on. A zero_content_detection block without it turns the check off, on a route too."},
-		"min_user_content_chars": {text: "A last user message with fewer bytes counts as almost empty.", min: limit(0)},
-		"min_total_input_tokens": {text: "Estimated size of the whole request, in tokens, from which it is refused.", min: limit(0)},
+		"min_user_content_chars": {text: "A last user message with fewer bytes of text counts as empty. One with an image, a tool result or any other part never does.", min: limit(0)},
+		"min_total_input_tokens": {text: "Estimated size of all messages, in tokens, from which the request is refused. Tool calls and tool results count; images do not.", min: limit(0)},
 		"action": {text: "What the caller gets: an error, or an empty answer in the OpenAI format. Any other value turns the check off.",
 			values: []string{"refuse_400", "inject_minimal_response"}},
 	},

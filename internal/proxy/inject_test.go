@@ -471,3 +471,32 @@ func TestInject_OllamaRoutesIntoOptions(t *testing.T) {
 		t.Error("mirostat should not be at top level for ollama backend")
 	}
 }
+
+// A system message whose content is a list gets the route's text too, as a
+// part of its own; the client's parts stay as they are.
+func TestSystemPrompt_OpenAIListContent(t *testing.T) {
+	const own = `{"type":"text","text":"You are helpful."}`
+	for op, want := range map[string]string{
+		"prepend": `[{"text":"X","type":"text"},{"text":"You are helpful.","type":"text"}]`,
+		"append":  `[{"text":"You are helpful.","type":"text"},{"text":"X","type":"text"}]`,
+		"replace": `"X"`,
+	} {
+		t.Run(op, func(t *testing.T) {
+			var captured capturedRequest
+			s, backend := newRouteServer(t, &captured, "openai", "\n    system_prompt: {"+op+": X}")
+			defer backend.Close()
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(
+				`{"model":"m","messages":[{"role":"system","content":[`+own+`]},{"role":"user","content":"hi"}]}`))
+			s.handleProxy(httptest.NewRecorder(), req)
+
+			msgs, _ := captured.Body["messages"].([]interface{})
+			if len(msgs) != 2 {
+				t.Fatalf("messages sent on: %v", msgs)
+			}
+			got, _ := json.Marshal(msgs[0].(map[string]interface{})["content"])
+			if string(got) != want {
+				t.Errorf("content %s, want %s", got, want)
+			}
+		})
+	}
+}

@@ -5,6 +5,27 @@ still loads.
 
 ## After v0.5.13
 
+- **The empty-message filter no longer refuses normal requests.** The filter
+  `zero_content_detection`, which is on by default, took every message whose
+  `content` is a list for empty. In a conversation of some length it answered
+  clients that send lists, such as Claude Code, with `400 request blocked: minimal
+  user content in a large payload`. Now text in lists counts, and an image, a tool
+  result or any other part is content.
+  - `min_user_content_chars` is 1 unless set (it was 10), so "yes" is accepted. If
+    your file sets it, short answers in a long conversation are still refused:
+    remove the line or set 1.
+  - The size of the request now includes lists, tool calls and tool results, so an
+    empty message can be refused where it was not before.
+  - The error has a new text and the format of the caller's API. Refusals are
+    logged and counted in `hikyaku_zero_content_blocked_total`.
+- **`drop_empty_content` reads lists.** With it on, every message with a list was
+  refused, whatever was in it. Its error has the format of the caller's API too.
+- **A route's `system_prompt` also applies to an OpenAI system message whose
+  content is a list.** Such a message was sent on unchanged.
+- **The request journal counts an Anthropic `system` sent as a list, tool calls and
+  tool results.** `system_chars`, `total_chars` and `est_tokens` rise for clients
+  that send them, and `system_text` (default build only) is filled. At log level 4
+  such a system prompt is logged as well.
 - **A `clamp` of `enable_thinking` holds under other names too.** A caller's `thinking`
   (on all backends) or `think` (Ollama) that contradicts the clamp is removed; it
   was sent on. For Ollama, `clamp: {enable_thinking: false}` now sends

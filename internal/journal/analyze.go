@@ -3,6 +3,8 @@ package journal
 
 import (
 	"strings"
+
+	"github.com/wentbackward/hikyaku/internal/msgcontent"
 )
 
 const (
@@ -23,7 +25,7 @@ type Entry struct {
 	MessageCount  int
 	SystemChars   int
 	LastUserChars int
-	TotalChars    int
+	TotalChars    int // all text, tool calls and tool results included
 	EstTokens     int // TotalChars / 4
 
 	// Structural signals
@@ -51,8 +53,8 @@ func Analyze(body map[string]interface{}, protocol string) Entry {
 	_, e.HasTools = body["tools"]
 	_, e.HasToolChoice = body["tool_choice"]
 
-	// Anthropic system can be a top-level string
-	if sys, ok := body["system"].(string); ok {
+	// Anthropic: system is a top-level string or list of parts.
+	if sys, _ := extractMessageText(map[string]interface{}{"content": body["system"]}); sys != "" {
 		e.SystemChars = len(sys)
 		e.TotalChars += len(sys)
 		if captureMessageText {
@@ -73,7 +75,7 @@ func Analyze(body map[string]interface{}, protocol string) Entry {
 		role, _ := msg["role"].(string)
 		text, multimodal := extractMessageText(msg)
 		chars := len(text)
-		e.TotalChars += chars
+		e.TotalChars += msgcontent.Size(msg)
 
 		if multimodal {
 			e.IsMultimodal = true

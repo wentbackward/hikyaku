@@ -586,7 +586,7 @@ defenders:                      # global defaults
     escalate_action: refuse_429
   zero_content_detection:
     enabled: true
-    min_user_content_chars: 10
+    min_user_content_chars: 1
     min_total_input_tokens: 2000
     action: refuse_400
 
@@ -703,7 +703,7 @@ defenders:                      # global defaults; routes can override per-key
     escalate_action: refuse_429
   zero_content_detection:
     enabled: true
-    min_user_content_chars: 10
+    min_user_content_chars: 1
     min_total_input_tokens: 2000
     action: refuse_400
 
@@ -772,8 +772,8 @@ routes:
    fires; escalates to `refuse_429` on `escalate_after` further
    identical arrivals.
 10. **Defender unit**: `zero_content_detection` flags a request where
-    `last_user_message.content` is whitespace-only or shorter than
-    `min_user_content_chars`, AND total input is over
+    `last_user_message.content` has only text (in a string or a list) and
+    that is whitespace-only or shorter than `min_user_content_chars`, AND total input is over
     `min_total_input_tokens`. Doesn't flag short-but-meaningful queries
     on small overall context.
 11. **Defender integration**: per-route `enabled: false` overrides

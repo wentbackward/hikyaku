@@ -413,3 +413,24 @@ func longPromptBody() map[string]interface{} {
 		},
 	}
 }
+
+// An agent client sends the system prompt as a list and most of its input as
+// tool results; the statistics count both.
+func TestAnalyze_CountsListsAndToolResults(t *testing.T) {
+	e := Analyze(map[string]interface{}{
+		"system": []interface{}{
+			map[string]interface{}{"type": "text", "text": "Be brief."},
+			map[string]interface{}{"type": "text", "text": " Be right."},
+		},
+		"messages": []interface{}{
+			map[string]interface{}{"role": "user", "content": []interface{}{
+				map[string]interface{}{"type": "tool_result", "tool_use_id": "toolu_1", "content": "0123456789"},
+				map[string]interface{}{"type": "text", "text": "go on"},
+			}},
+		},
+	}, "anthropic")
+	if e.SystemChars != 19 || e.LastUserChars != 5 || e.TotalChars != 34 || e.EstTokens != 8 {
+		t.Errorf("system %d, last user %d, total %d, tokens %d; want 19, 5, 34, 8",
+			e.SystemChars, e.LastUserChars, e.TotalChars, e.EstTokens)
+	}
+}

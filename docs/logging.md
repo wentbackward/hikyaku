@@ -127,7 +127,7 @@ Response text is capped at 32KB to prevent memory issues on very long responses.
 The journal emits a structured OTel log record for every proxied request. Each record contains:
 
 - **Routing metadata** — virtual model, real model, backend, protocol
-- **Message statistics** — message count, character counts, estimated tokens
+- **Message statistics** — message count, character counts, estimated tokens (the total and the estimate include tool calls and tool results, not images)
 - **Structural signals** — tool use, code fences, JSON blocks, multimodal content
 - **Parameters** — merged sampling params applied to the request
 

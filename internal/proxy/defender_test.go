@@ -2,185 +2,206 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
-
-	"github.com/wentbackward/hikyaku/internal/config"
 )
 
-func TestGetLastUserMessage(t *testing.T) {
-	tests := []struct {
-		name     string
-		body     map[string]interface{}
-		expected string
-	}{
-		{
-			name: "simple user message",
-			body: map[string]interface{}{
-				"messages": []interface{}{
-					map[string]interface{}{"role": "user", "content": "hello"},
-				},
-			},
-			expected: "hello",
-		},
-		{
-			name: "multi-turn picks last user",
-			body: map[string]interface{}{
-				"messages": []interface{}{
-					map[string]interface{}{"role": "user", "content": "first"},
-					map[string]interface{}{"role": "assistant", "content": "reply"},
-					map[string]interface{}{"role": "user", "content": "second"},
-				},
-			},
-			expected: "second",
-		},
-		{
-			name: "no messages",
-			body: map[string]interface{}{
-				"messages": []interface{}{},
-			},
-			expected: "",
-		},
-		{
-			name: "only assistant",
-			body: map[string]interface{}{
-				"messages": []interface{}{
-					map[string]interface{}{"role": "assistant", "content": "hi"},
-				},
-			},
-			expected: "",
-		},
-	}
+// The parts and messages below have the shapes agent clients send.
+const (
+	emptyText    = `{"type":"text","text":" \n"}`
+	reminderPart = `{"type":"text","text":"<system-reminder>\nToday is a working day.\n</system-reminder>","cache_control":{"type":"ephemeral"}}`
+	toolResult   = `{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"ok"}]}`
+	imagePart    = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}`
+)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			msg := getLastUserMessage(tt.body)
-			var got string
-			if msg != nil {
-				got = getMessageContent(msg)
+func userMessage(content string) string { return `{"role":"user","content":` + content + `}` }
+
+// largeHistory is a conversation of about n bytes per message: a question as a
+// string, one as a list, an answer with a tool call and the tool's result.
+func largeHistory(n int) string {
+	filler := strings.Repeat("a", n)
+	return strings.Join([]string{
+		userMessage(`"` + filler + `"`),
+		`{"role":"assistant","content":[{"type":"text","text":"I will look."},{"type":"tool_use","id":"toolu_0","name":"Read","input":{"file_path":"/f"}}]}`,
+		userMessage(`[{"type":"tool_result","tool_use_id":"toolu_0","content":"` + filler + `"},` + reminderPart + `]`),
+		`{"role":"assistant","content":"` + filler + `"}`,
+	}, ",")
+}
+
+func conversation(messages ...string) string {
+	return `{"model":"m","max_tokens":8,"messages":[` + strings.Join(messages, ",") + `]}`
+}
+
+func newDefenderServer(t *testing.T, upstream, backendType, defenders string) (*Server, loopMetricsReader) {
+	t.Helper()
+	m, reader := newLoopMetrics(t)
+	s := New("test", "test", parseLoginConfig(t, fmt.Sprintf(`
+server: {allow_plaintext: true}
+backends:
+  - {id: be, type: %s, base_url: "%s"}
+routes:
+  - {virtual_model: m, alias: [other-name], backend: be, real_model: real-m}
+%s`, backendType, upstream, defenders)), m, nil)
+	return s, reader
+}
+
+// A conversation goes on whatever its last user message is made of: text in a
+// list, tool results alone, an image, or one short word. Only a message with
+// nothing in it is refused.
+func TestZeroContent_RefusesOnlyAMessageWithNothingInIt(t *testing.T) {
+	const set10 = "defenders: {zero_content_detection: {enabled: true, min_user_content_chars: 10}}"
+	for _, tc := range []struct {
+		name, defenders, last string
+		refused               bool
+	}{
+		{"text and reminders in a list", "", userMessage(`[` + reminderPart + `,{"type":"text","text":"Which test fails?"}]`), false},
+		{"only tool results", "", userMessage(`[` + toolResult + `,` + toolResult + `]`), false},
+		{"a tool result without output", "", userMessage(`[{"type":"tool_result","tool_use_id":"toolu_1"}]`), false},
+		{"only an image", "", userMessage(`[` + imagePart + `]`), false},
+		{"a part of an unknown type", "", userMessage(`[{"type":"next_year"}]`), false},
+		{"images beside the content", "", `{"role":"user","content":"","images":["iVBORw0KGgo="]}`, false},
+		{"one letter", "", userMessage(`"y"`), false},
+		{"one letter in a list", "", userMessage(`[{"type":"text","text":"y"}]`), false},
+
+		{"empty string", "", userMessage(`" \n"`), true},
+		{"empty list", "", userMessage(`[]`), true},
+		{"empty text parts", "", userMessage(`[` + emptyText + `,` + emptyText + `]`), true},
+		{"null", "", userMessage(`null`), true},
+		{"no content", "", `{"role":"user"}`, true},
+
+		{"set minimum, short string", set10, userMessage(`"go on"`), true},
+		{"set minimum, short list", set10, userMessage(`[{"type":"text","text":"go on"}]`), true},
+		{"set minimum, reached by all parts together", set10, userMessage(`[{"type":"text","text":"go on"},{"type":"text","text":"please"}]`), false},
+		{"set minimum, tool result", set10, userMessage(`[` + toolResult + `]`), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newLoginUpstream(t, nil)
+			s, _ := newDefenderServer(t, up.URL, "anthropic", tc.defenders)
+			rec := serveLogin(s, "/v1/messages", conversation(largeHistory(4000), tc.last), nil)
+			want := http.StatusOK
+			if tc.refused {
+				want = http.StatusBadRequest
 			}
-			if got != tt.expected {
-				t.Errorf("got %q, want %q", got, tt.expected)
+			if rec.Code != want || (len(up.seen()) == 0) != tc.refused {
+				t.Errorf("status %d (want %d), %d requests sent on: %s", rec.Code, want, len(up.seen()), rec.Body)
 			}
 		})
 	}
 }
 
-func TestCheckZeroContent(t *testing.T) {
-	cfg := config.ZeroContentDetectionConfig{
-		Enabled:             true,
-		MinUserContentChars: 10,
-		MinTotalInputTokens: 500,
-	}
-
-	// Large system prompt, tiny user message
-	largeSystem := make([]byte, 3000)
-	for i := range largeSystem {
-		largeSystem[i] = 'a'
-	}
-
-	body := map[string]interface{}{
-		"messages": []interface{}{
-			map[string]interface{}{"role": "system", "content": string(largeSystem)},
-			map[string]interface{}{"role": "user", "content": "..."},
-		},
-	}
-
-	if !checkZeroContent(body, cfg) {
-		t.Error("expected zero-content to be detected")
-	}
-
-	// Adequate user content
-	body["messages"] = []interface{}{
-		map[string]interface{}{"role": "system", "content": string(largeSystem)},
-		map[string]interface{}{"role": "user", "content": "this is a meaningful query"},
-	}
-
-	if checkZeroContent(body, cfg) {
-		t.Error("should not detect zero-content when user message is adequate")
-	}
-
-	// Small total payload (below min tokens)
-	body["messages"] = []interface{}{
-		map[string]interface{}{"role": "user", "content": "hi"},
-	}
-
-	if checkZeroContent(body, cfg) {
-		t.Error("should not trigger on small payloads")
+// The size limit sees all text of the conversation, also what is in lists and
+// tool results, but not the bytes of an image.
+func TestZeroContent_SizeEstimate(t *testing.T) {
+	filler := strings.Repeat("a", 9000)
+	for name, tc := range map[string]struct {
+		earlier string
+		refused bool
+	}{
+		"small":               {userMessage(`"hello"`), false},
+		"string":              {userMessage(`"` + filler + `"`), true},
+		"text part":           {userMessage(`[{"type":"text","text":"` + filler + `"}]`), true},
+		"tool result":         {userMessage(`[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"` + filler + `"}]}]`), true},
+		"tool use":            {`{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Write","input":{"content":"` + filler + `"}}]}`, true},
+		"OpenAI tool call":    {`{"role":"assistant","content":null,"tool_calls":[{"id":"t","type":"function","function":{"name":"f","arguments":"` + filler + `"}}]}`, true},
+		"text document":       {userMessage(`[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"` + filler + `"}}]`), true},
+		"image":               {userMessage(`[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + filler + `"}}]`), false},
+		"OpenAI image":        {userMessage(`[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + filler + `"}}]`), false},
+		"Ollama image":        {`{"role":"user","content":"look","images":["` + filler + `"]}`, false},
+		"thinking signature":  {`{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"` + filler + `"}]}`, false},
+		"encrypted reasoning": {`{"role":"assistant","content":[{"type":"redacted_thinking","data":"` + filler + `"}]}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := newLoginUpstream(t, nil)
+			s, _ := newDefenderServer(t, up.URL, "anthropic", "")
+			rec := serveLogin(s, "/v1/messages", conversation(tc.earlier, userMessage(`""`)), nil)
+			if refused := rec.Code == http.StatusBadRequest; refused != tc.refused {
+				t.Errorf("status %d, want refused=%v: %s", rec.Code, tc.refused, rec.Body)
+			}
+		})
 	}
 }
 
-func TestApplyZeroContent_Refuse400(t *testing.T) {
-	short, status, resp := applyZeroContent("refuse_400")
-	if !short {
-		t.Error("expected short circuit")
-	}
-	if status != 400 {
-		t.Errorf("expected status 400, got %d", status)
-	}
+// A refusal is an error the caller's client can read, one line in the log at
+// every log level, without the caller's text, and one count for the route.
+func TestZeroContent_RefusalIsReadableLoggedAndCounted(t *testing.T) {
+	for _, tc := range []struct{ path, backendType, shape string }{
+		{"/v1/messages", "anthropic", `{"type":"error","error":{"type":"invalid_request_error","message":MSG}}`},
+		{"/v1/chat/completions", "openai", `{"error":{"type":"defender","message":MSG}}`},
+		{"/api/chat", "ollama", `{"error":MSG}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			up := newLoginUpstream(t, nil)
+			s, reader := newDefenderServer(t, up.URL, tc.backendType, "")
+			logged := captureLog(t)
+			body := strings.Replace(conversation(largeHistory(4000), userMessage(`""`)), `"model":"m"`, `"model":"other-name"`, 1)
+			rec := serveLogin(s, tc.path, body, nil)
 
-	var result map[string]interface{}
-	if err := json.Unmarshal([]byte(resp), &result); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
-	errObj, ok := result["error"].(map[string]interface{})
-	if !ok {
-		t.Fatal("missing error object")
-	}
-	if errObj["type"] != "defender" {
-		t.Errorf("expected error type 'defender', got %v", errObj["type"])
+			if rec.Code != http.StatusBadRequest || rec.Header().Get("X-hikyaku-defender") != "zero_content_blocked" {
+				t.Fatalf("status %d, headers %v: %s", rec.Code, rec.Header(), rec.Body)
+			}
+			message, _ := json.Marshal(zeroContentMessage)
+			var got, want any
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			_ = json.Unmarshal([]byte(strings.Replace(tc.shape, "MSG", string(message), 1)), &want)
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("answer %v, want %v", got, want)
+			}
+
+			line := logged.String()
+			if strings.Count(line, "\n") != 1 || !strings.Contains(line, "zero_content_detection") ||
+				!strings.Contains(line, "model=other-name→real-m") || !strings.Contains(line, "user_content=0 ") {
+				t.Errorf("log: %q", line)
+			}
+			if strings.Contains(line, "aaaa") || strings.Contains(line, "I will look") {
+				t.Errorf("the log holds the caller's text: %q", line)
+			}
+			p := &containProxy{metrics: reader}
+			if n := p.counter(t, "hikyaku_zero_content_blocked_total", map[string]string{"route": "m"}); n != 1 {
+				t.Errorf("counted %d refusals, want 1", n)
+			}
+		})
 	}
 }
 
-func TestApplyZeroContent_InjectMinimalResponse(t *testing.T) {
-	short, status, resp := applyZeroContent("inject_minimal_response")
-	if !short {
-		t.Error("expected short circuit")
-	}
-	if status != 200 {
-		t.Errorf("expected status 200, got %d", status)
-	}
-
-	var result map[string]interface{}
-	if err := json.Unmarshal([]byte(resp), &result); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
-	if result["object"] != "chat.completion" {
-		t.Errorf("expected object 'chat.completion', got %v", result["object"])
+func TestZeroContent_InjectMinimalResponse(t *testing.T) {
+	s, _ := newDefenderServer(t, "http://127.0.0.1:1", "openai",
+		"defenders: {zero_content_detection: {enabled: true, action: inject_minimal_response}}")
+	rec := serveLogin(s, "/v1/chat/completions", conversation(largeHistory(4000), userMessage(`""`)), nil)
+	var answer struct{ Object string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK || answer.Object != "chat.completion" {
+		t.Errorf("status %d, %v: %s", rec.Code, err, rec.Body)
 	}
 }
 
-func TestCheckDefenders_ZeroContent(t *testing.T) {
-	cfg := &config.Config{
-		Defenders: config.DefenderConfig{
-			ZeroContentDetection: &config.ZeroContentDetectionConfig{
-				Enabled:             true,
-				MinUserContentChars: 10,
-				MinTotalInputTokens: 500,
-				Action:              "refuse_400",
-			},
-		},
-	}
-
-	largeSystem := make([]byte, 3000)
-	for i := range largeSystem {
-		largeSystem[i] = 'a'
-	}
-
-	body := map[string]interface{}{
-		"messages": []interface{}{
-			map[string]interface{}{"role": "system", "content": string(largeSystem)},
-			map[string]interface{}{"role": "user", "content": "..."},
-		},
-	}
-
-	short, status, _, header := checkDefenders(cfg, nil, body)
-	if !short {
-		t.Error("expected short circuit")
-	}
-	if status != 400 {
-		t.Errorf("expected status 400, got %d", status)
-	}
-	if header != "zero_content_blocked" {
-		t.Errorf("expected header 'zero_content_blocked', got %s", header)
+// drop_empty_content refuses the same emptiness in any message, and nothing
+// that has content in a list.
+func TestDropEmptyContent_ReadsLists(t *testing.T) {
+	for name, tc := range map[string]struct {
+		message string
+		refused bool
+	}{
+		"text part":       {userMessage(`[{"type":"text","text":"hello"}]`), false},
+		"tool result":     {userMessage(`[` + toolResult + `]`), false},
+		"image":           {userMessage(`[` + imagePart + `]`), false},
+		"tool use":        {`{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}]}`, false},
+		"empty text part": {userMessage(`[` + emptyText + `]`), true},
+		"empty list":      {userMessage(`[]`), true},
+		"white space":     {userMessage(`" \n\t"`), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := newLoginUpstream(t, nil)
+			s := newCredServer(t, up.URL, "anthropic", "\n  drop_empty_content: true", "", "")
+			rec := serveLogin(s, "/v1/messages", conversation(tc.message, userMessage(`"go on"`)), nil)
+			if refused := rec.Code == http.StatusBadRequest; refused != tc.refused {
+				t.Fatalf("status %d, want refused=%v: %s", rec.Code, tc.refused, rec.Body)
+			}
+			if tc.refused && !strings.Contains(rec.Body.String(), `"type":"invalid_request_error"`) {
+				t.Errorf("not an Anthropic error: %s", rec.Body)
+			}
+		})
 	}
 }

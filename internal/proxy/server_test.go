@@ -1132,50 +1132,6 @@ func sendChat(t *testing.T, s *Server, model string, wantStatus int) {
 	}
 }
 
-func TestIsEmptyContent_Nil(t *testing.T) {
-	if !isEmptyContent(nil) {
-		t.Error("nil content should be empty")
-	}
-}
-
-func TestIsEmptyContent_EmptyString(t *testing.T) {
-	if !isEmptyContent("") {
-		t.Error("empty string should be empty")
-	}
-}
-
-func TestIsEmptyContent_WhitespaceOnly(t *testing.T) {
-	if !isEmptyContent("   \n\t  ") {
-		t.Error("whitespace-only string should be empty")
-	}
-}
-
-func TestIsEmptyContent_NonEmptyString(t *testing.T) {
-	if isEmptyContent("hello") {
-		t.Error("non-empty string should not be empty")
-	}
-}
-
-func TestIsEmptyContent_MultimodalAllEmpty(t *testing.T) {
-	content := []interface{}{
-		map[string]interface{}{"type": "text", "content": ""},
-		map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "data:..."}},
-	}
-	if !isEmptyContent(content) {
-		t.Error("all-empty text parts should be empty")
-	}
-}
-
-func TestIsEmptyContent_MultimodalHasText(t *testing.T) {
-	content := []interface{}{
-		map[string]interface{}{"type": "text", "content": "describe this image"},
-		map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "data:..."}},
-	}
-	if isEmptyContent(content) {
-		t.Error("non-empty text part should not be empty")
-	}
-}
-
 func TestCheckEmptyMessages_Disabled(t *testing.T) {
 	falseVal := false
 	cfg := &config.Config{Server: config.ServerConfig{DropEmptyContent: &falseVal}}

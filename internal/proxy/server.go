@@ -31,6 +31,7 @@ import (
 	"github.com/wentbackward/hikyaku/internal/contain"
 	"github.com/wentbackward/hikyaku/internal/journal"
 	"github.com/wentbackward/hikyaku/internal/logger"
+	"github.com/wentbackward/hikyaku/internal/msgcontent"
 	"github.com/wentbackward/hikyaku/internal/router"
 	"github.com/wentbackward/hikyaku/internal/sectls"
 	"github.com/wentbackward/hikyaku/internal/telemetry"
@@ -1160,13 +1161,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		}
 
 		// ── Request defenders (pre-routing) ────────────────────────────────
-		if short, status, resp, defHeader := checkDefenders(cfg, res.Route, body); short {
-			if defHeader != "" {
-				w.Header().Set("X-hikyaku-defender", defHeader)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			w.Write([]byte(resp)) //nolint:errcheck // defender response is constructed internally, not user input
+		logVirtual, logReal := logModels(cfg, modelName, realModel)
+		if s.refuseZeroContent(r.Context(), w, rid, protocol, logVirtual+"→"+logReal, cfg, res.Route, body) {
 			return
 		}
 
@@ -1259,7 +1255,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	dropErr := checkEmptyMessages(cfg, route, backend, body)
 	if dropErr != nil {
 		rlog.Request("[%s] refusing: %v", rid, dropErr)
-		jsonError(w, "empty messages are blocked by your administrator", http.StatusBadRequest)
+		protocolError(w, protocol, "proxy_error", ErrEmptyContent.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -1972,11 +1968,9 @@ func applyHeaderOps(h http.Header, op config.HeadersOp) {
 
 // logMessageContent logs full text content of each message at L4.
 func logMessageContent(rid string, body map[string]interface{}) {
-	// OpenAI: messages[].content (string or array of content blocks)
-	// Anthropic: system (string) + messages[].content (string or array)
-	if sys, ok := body["system"].(string); ok && sys != "" {
-		logger.Content("[msg %s] role=system | %s", rid, sys)
-	}
+	// OpenAI: messages[].content; Anthropic: system + messages[].content.
+	// Each is a string or an array of content blocks.
+	logContent(rid, "system", body["system"])
 	messages, _ := body["messages"].([]interface{})
 	for _, m := range messages {
 		msg, ok := m.(map[string]interface{})
@@ -1984,33 +1978,41 @@ func logMessageContent(rid string, body map[string]interface{}) {
 			continue
 		}
 		role, _ := msg["role"].(string)
-		switch content := msg["content"].(type) {
-		case string:
+		logContent(rid, role, msg["content"])
+	}
+}
+
+// logContent logs one content value at L4: its text, and the type of each part
+// that is not text.
+func logContent(rid, role string, content interface{}) {
+	switch content := content.(type) {
+	case string:
+		if content != "" || role != "system" {
 			logger.Content("[msg %s] role=%s | %s", rid, role, content)
-		case []interface{}:
-			var parts []string
-			for _, p := range content {
-				part, ok := p.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				switch part["type"] {
-				case "text":
-					text, _ := part["text"].(string)
-					parts = append(parts, text)
-				case "image_url", "image":
-					parts = append(parts, "[image]")
-				case "video_url", "video":
-					parts = append(parts, "[video]")
-				case "document", "file":
-					parts = append(parts, "[document]")
-				default:
-					t, _ := part["type"].(string)
-					parts = append(parts, "["+t+"]")
-				}
-			}
-			logger.Content("[msg %s] role=%s | %s", rid, role, strings.Join(parts, " "))
 		}
+	case []interface{}:
+		var parts []string
+		for _, p := range content {
+			part, ok := p.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			switch part["type"] {
+			case "text":
+				text, _ := part["text"].(string)
+				parts = append(parts, text)
+			case "image_url", "image":
+				parts = append(parts, "[image]")
+			case "video_url", "video":
+				parts = append(parts, "[video]")
+			case "document", "file":
+				parts = append(parts, "[document]")
+			default:
+				t, _ := part["type"].(string)
+				parts = append(parts, "["+t+"]")
+			}
+		}
+		logger.Content("[msg %s] role=%s | %s", rid, role, strings.Join(parts, " "))
 	}
 }
 
@@ -2413,62 +2415,40 @@ func applySystemPrompt(body map[string]interface{}, protocol string, op config.S
 }
 
 // applySystemPromptMessages handles role=system in the messages array.
-// Array-typed content (multimodal blocks) is left untouched in this first
-// cut — operators rarely use array content for system messages.
 func applySystemPromptMessages(body map[string]interface{}, op config.SystemPromptOp) {
 	messages, _ := body["messages"].([]interface{})
-	sysIdx := -1
-	for i, m := range messages {
+	for _, m := range messages {
 		msg, ok := m.(map[string]interface{})
 		if !ok {
 			continue
 		}
 		if role, _ := msg["role"].(string); role == "system" {
-			sysIdx = i
-			break
-		}
-	}
-	var current string
-	if sysIdx >= 0 {
-		msg, _ := messages[sysIdx].(map[string]interface{})
-		// Only mutate string content; leave array content alone.
-		if s, ok := msg["content"].(string); ok {
-			current = s
-		} else {
+			msg["content"] = mutateSystem(msg["content"], op)
 			return
 		}
 	}
-	updated := mutateString(current, op)
-	if sysIdx >= 0 {
-		msg, _ := messages[sysIdx].(map[string]interface{})
-		msg["content"] = updated
-	} else {
-		sys := map[string]interface{}{"role": "system", "content": updated}
-		body["messages"] = append([]interface{}{sys}, messages...)
-	}
+	sys := map[string]interface{}{"role": "system", "content": mutateSystem(nil, op)}
+	body["messages"] = append([]interface{}{sys}, messages...)
 }
 
-// applySystemPromptAnthropic handles top-level body.system, which may be a
-// string or an array of content blocks. Replace swaps to a string; prepend/
-// append on an array adds a text block at the appropriate end.
+// applySystemPromptAnthropic handles top-level body.system.
 func applySystemPromptAnthropic(body map[string]interface{}, op config.SystemPromptOp) {
-	switch v := body["system"].(type) {
-	case []interface{}:
-		switch {
-		case op.Replace != "":
-			body["system"] = op.Replace
-		case op.Prepend != "":
-			block := map[string]interface{}{"type": "text", "text": op.Prepend}
-			body["system"] = append([]interface{}{block}, v...)
-		case op.Append != "":
-			block := map[string]interface{}{"type": "text", "text": op.Append}
-			body["system"] = append(v, block)
-		}
-	default:
-		// string or missing
-		current, _ := v.(string)
-		body["system"] = mutateString(current, op)
+	body["system"] = mutateSystem(body["system"], op)
+}
+
+// mutateSystem applies op to a system prompt: a string, a list of parts or
+// nothing. Replace gives a string; prepend and append add a text part to a
+// list, at the start or the end.
+func mutateSystem(system interface{}, op config.SystemPromptOp) interface{} {
+	parts, isList := system.([]interface{})
+	switch {
+	case isList && op.Prepend != "":
+		return append([]interface{}{map[string]interface{}{"type": "text", "text": op.Prepend}}, parts...)
+	case isList && op.Append != "":
+		return append(parts, map[string]interface{}{"type": "text", "text": op.Append})
 	}
+	current, _ := system.(string)
+	return mutateString(current, op)
 }
 
 // mutateString applies prepend/append/replace to s. The op should have
@@ -2505,8 +2485,8 @@ func deepMergeInto(dst, src map[string]interface{}) {
 // The caller should refuse the request with HTTP 400.
 var ErrEmptyContent = errors.New("empty messages are blocked by your administrator")
 
-// checkEmptyMessages scans the messages array for any message with nil or
-// empty content. If found, returns ErrEmptyContent so the caller can refuse
+// checkEmptyMessages scans the messages array for any message with nothing in
+// its content. If found, returns ErrEmptyContent so the caller can refuse
 // with HTTP 400, wrapped with the offending message's index and role for the
 // caller's log. Does not mutate the request.
 func checkEmptyMessages(cfg *config.Config, route *config.Route, backend *config.Backend, body map[string]interface{}) error {
@@ -2524,35 +2504,11 @@ func checkEmptyMessages(cfg *config.Config, route *config.Route, backend *config
 		if !ok {
 			continue
 		}
-		if isEmptyContent(m["content"]) {
+		if text, other := msgcontent.Measure(m); text == 0 && !other {
 			return fmt.Errorf("%w: message[%d] (role=%s) has empty content", ErrEmptyContent, i, logRole(m["role"]))
 		}
 	}
 	return nil
-}
-
-// isEmptyContent checks whether a message's content field is effectively empty.
-// Handles nil, empty string, whitespace-only string, and array-of-parts
-// (multimodal) where all parts have empty text.
-func isEmptyContent(content interface{}) bool {
-	switch v := content.(type) {
-	case nil:
-		return true
-	case string:
-		return strings.TrimSpace(v) == ""
-	case []interface{}:
-		// Multimodal: check each text part
-		for _, part := range v {
-			if p, ok := part.(map[string]interface{}); ok && p["type"] == "text" {
-				if txt, ok := p["content"].(string); ok && strings.TrimSpace(txt) != "" {
-					return false
-				}
-			}
-		}
-		return true // all text parts are empty
-	default:
-		return false
-	}
 }
 
 func detectProtocol(r *http.Request) string {
@@ -2831,33 +2787,37 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// estimateTokens returns a rough token count from the request body.
-// Uses char count / 4 as the heuristic (consistent with journal.Analyze).
+// estimateTokens returns a rough token count of the request's messages, by the
+// heuristic of journal.Analyze: a quarter of their size in bytes.
 func estimateTokens(body map[string]interface{}) int {
 	messages, _ := body["messages"].([]interface{})
-	var total int
+	total := 0
 	for _, m := range messages {
-		msg, ok := m.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		switch content := msg["content"].(type) {
-		case string:
-			total += len(content)
-		case []interface{}:
-			for _, p := range content {
-				part, ok := p.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				if part["type"] == "text" {
-					text, _ := part["text"].(string)
-					total += len(text)
-				}
-			}
+		if msg, ok := m.(map[string]interface{}); ok {
+			total += msgcontent.Size(msg)
 		}
 	}
 	return total / 4
+}
+
+// protocolError refuses a request in the error form of the caller's API.
+// openAIType is the error type in the OpenAI form.
+func protocolError(w http.ResponseWriter, protocol, openAIType, msg string, code int) {
+	var body any
+	switch protocol {
+	case "anthropic":
+		body = map[string]any{
+			"type":  "error",
+			"error": map[string]string{"type": "invalid_request_error", "message": msg},
+		}
+	case "ollama":
+		body = map[string]string{"error": msg}
+	default:
+		body = map[string]any{"error": map[string]string{"type": openAIType, "message": msg}}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func jsonError(w http.ResponseWriter, msg string, code int) {
