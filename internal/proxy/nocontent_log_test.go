@@ -46,7 +46,7 @@ var markerLanes = []markerLane{
 	{
 		name: "openai", backendType: "openai", path: "/v1/chat/completions",
 		request: func(stream bool) string {
-			return fmt.Sprintf(`{"model":"m","stream":%t,"stop":["%[2]s stop"],"user":"%[2]s user",
+			return fmt.Sprintf(`{"model":"m","stream":%t,"stop":["%[2]s stop"],"top_k":{"%[2]s name":1},"user":"%[2]s user",
 "messages":[{"role":"system","content":"%[2]s system"},{"role":"user","content":"%[2]s prompt"},
 {"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"%[2]s args\"}"}}]},
 {"role":"tool","tool_call_id":"c1","content":"%[2]s tool result"}],
@@ -460,16 +460,24 @@ func sendMarkerRequest(t *testing.T, s *Server, path, body string) string {
 	s.RegisterRoutes(mux)
 	front := httptest.NewServer(mux)
 	defer front.Close()
-	// The query string, a custom header, a non-standard credential header
-	// and the User-Agent's comment carry the marker too: all caller text.
+	// The query string, the values of known headers, the name and value of
+	// others and the User-Agent carry the marker too: all caller text.
 	req, err := http.NewRequest(http.MethodPost, front.URL+path+"?q="+logMarker, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/json; x="+logMarker)
+	req.Header.Set("Accept", "application/json, "+logMarker)
+	req.Header.Set("Accept-Encoding", logMarker)
+	req.Header.Set("Anthropic-Beta", "context-1m-2025-08-07, "+logMarker)
+	req.Header.Set("OpenAI-Beta", logMarker)
+	if path == "/v1/messages" { // the header makes other requests Anthropic's
+		req.Header.Set("Anthropic-Version", logMarker)
+	}
 	req.Header.Set("X-Title", logMarker+" title")
 	req.Header.Set("X-Auth-Token", logMarker+" token")
-	req.Header.Set("User-Agent", "marker-test/1.0 ("+logMarker+")")
+	req.Header.Set("X-"+logMarker, "1")
+	req.Header.Set("User-Agent", logMarker)
 	req.Header.Set("X-Session-ID", logMarker+" session") // a header affinity key
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
