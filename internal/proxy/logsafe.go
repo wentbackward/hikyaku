@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/wentbackward/hikyaku/internal/config"
@@ -161,10 +162,15 @@ func printableASCII(s string) bool {
 // caller text unless it names a configured route or alias: then the
 // virtual name and the real model it resolved to (both from config) are
 // printed. Any other name, and the passthrough real model that copies it,
-// is printed as <unknown model len=N>.
+// is printed as <unknown model len=N>. For a family of models virtual is its
+// pattern and resolved the caller's text, which is printed only when it is one
+// of the family's examples.
 func logModels(cfg *config.Config, virtual, resolved string) (logVirtual, logResolved string) {
 	if cfg != nil {
-		if _, ok := cfg.Route(virtual); ok {
+		if route, ok := cfg.RouteNamed(virtual); ok {
+			if route.Family() && !slices.Contains(route.Examples, resolved) {
+				return virtual, fmt.Sprintf("<model len=%d>", len(resolved))
+			}
 			return virtual, resolved
 		}
 	}

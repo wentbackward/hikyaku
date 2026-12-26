@@ -29,7 +29,7 @@ func (s *Server) handleOllamaChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.proxyRequest(w, r, proxyOpts{protocol: "ollama", streamByDefault: true})
+	s.proxyRequest(w, r, endpoints["/api/chat"])
 }
 
 // handleOllamaGenerate forwards /api/generate (completion-style) to an
@@ -39,7 +39,7 @@ func (s *Server) handleOllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.proxyRequest(w, r, proxyOpts{protocol: "ollama", streamByDefault: true})
+	s.proxyRequest(w, r, endpoints["/api/generate"])
 }
 
 // handleOllamaEmbed serves both /api/embed (newer) and /api/embeddings
@@ -49,7 +49,7 @@ func (s *Server) handleOllamaEmbed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.proxyRequest(w, r, proxyOpts{protocol: "ollama"})
+	s.proxyRequest(w, r, endpoints["/api/embed"])
 }
 
 // maxTagsResponseBytes caps the /api/tags model list the proxy reads into

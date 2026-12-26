@@ -953,11 +953,11 @@ routes:
 	if len(cfg.Routes) != 2 {
 		t.Fatalf("expected 2 routes, got %d", len(cfg.Routes))
 	}
-	_, ok := cfg.routeByModel["my-route"]
+	_, ok := cfg.RouteNamed("my-route")
 	if !ok {
 		t.Error("missing route 'my-route'")
 	}
-	_, ok = cfg.routeByModel["another-route"]
+	_, ok = cfg.RouteNamed("another-route")
 	if !ok {
 		t.Error("missing route 'another-route'")
 	}

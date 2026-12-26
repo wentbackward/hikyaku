@@ -260,10 +260,15 @@ func WithTransportFactory(f TransportFactory) Option {
 // authenticated principal). It fires once per request on both the streaming and
 // non-streaming lanes, including error responses (with zero tokens).
 type UsageEvent struct {
-	Ctx          context.Context
-	RequestID    string
-	VirtualModel string // the route the caller requested
-	RealModel    string // the upstream model name
+	Ctx       context.Context
+	RequestID string
+	// VirtualModel is the route the caller requested, by the name they used;
+	// for a family of models its pattern, such as "claude-*".
+	VirtualModel string
+	// RealModel is the model name the backend got. For a family it is the name
+	// the caller sent (at most 256 bytes), so it is foreign
+	// text: core puts it in no log line and no metric label.
+	RealModel string
 	// AnsweredModel is the model text the provider named in its answer: the
 	// "model" of the response, of its first stream chunk that has one, or of
 	// Anthropic's message_start. It can differ from RealModel, for example
@@ -984,8 +989,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		if route.AutoRoute != nil {
 			continue // skip auto-route entries; they resolve to real routes
 		}
-		names := append([]string{route.VirtualModel}, route.Alias...)
-		for _, name := range names {
+		for _, name := range route.ModelNames() {
+			if other, _ := cfg.Route(name); other != route {
+				continue // an example that has a route of its own, listed there
+			}
 			data = append(data, modelEntry{
 				ID:      name,
 				Object:  "model",
@@ -1011,6 +1018,8 @@ type proxyOpts struct {
 	// token counts. The request body is not modified — the upstream already
 	// applies the same default.
 	streamByDefault bool
+	// neverStreams marks an endpoint that has no streamed answer.
+	neverStreams bool
 }
 
 // handleProxy is the main entry point for chat completion and Anthropic requests.
@@ -1019,7 +1028,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.proxyRequest(w, r, proxyOpts{})
+	s.proxyRequest(w, r, endpoints["/v1/messages"])
 }
 
 // proxyRequest is the shared reverse-proxy pipeline used by all endpoints.
@@ -1055,7 +1064,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 
 	var body map[string]interface{}
-	if err := json.Unmarshal(rawBody, &body); err != nil {
+	if err := json.Unmarshal(rawBody, &body); err != nil || body == nil {
 		jsonError(w, "invalid JSON body", http.StatusBadRequest)
 		return
 	}
@@ -1091,77 +1100,45 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	}
 	rlog.Body("[%s] %s %s body: %s", rid, r.Method, r.URL.Path, string(preview))
 
-	// ── Detect protocol ────────────────────────────────────────────────────
-	protocol := opts.protocol
-	if protocol == "" {
-		protocol = detectProtocol(r)
+	// ── Route the request ──────────────────────────────────────────────────
+	d, err := decide(cfg, rtr, opts, r, body)
+	if err != nil {
+		modelName, _ := body["model"].(string)
+		if errors.Is(err, ErrNoBackend) {
+			jsonError(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		log.Printf("[proxy] rejected unknown model %s (from=%s ua=%s)",
+			logUnknownModel(modelName), r.RemoteAddr, logUserAgent(r.UserAgent()))
+		jsonError(w, fmt.Sprintf("unknown model %q — available models: %v", modelName, cfg.VirtualModels()), http.StatusNotFound)
+		return
 	}
-
-	// ── Resolve model → backend ────────────────────────────────────────────
-	modelName, _ := body["model"].(string)
-	isStreaming, _ := body["stream"].(bool)
-	if _, present := body["stream"]; !present && opts.streamByDefault {
-		isStreaming = true
-	}
+	protocol, isStreaming, ollamaKeys := d.Protocol, d.Stream, d.ollamaKeys
+	virtualModel, realModel, res := d.virtualModel(), d.RealModel, d.res
 
 	// Whatever way this request ends, what it holds is given back.
 	held := &heldRequest{s: s, bal: bal}
 	defer held.abandon()
 
 	var backend *config.Backend
-	var lbGroup, lbAffKey string // affinity group/key for pin invalidation on failure
-	var realModel string
+	var lbGroup, lbAffKey string   // affinity group/key for pin invalidation on failure
 	var loopRoute *streamLoopRoute // stream loop detection for this request; nil when not streaming
 
-	// Ollama nests sampling params under body["options"]. Flatten them into
-	// body's top level so the router's param merge sees caller-supplied values;
-	// we re-nest below after defaults/caller/clamp have been resolved.
-	var ollamaKeys map[string]struct{}
-	if protocol == "ollama" {
-		ollamaKeys = make(map[string]struct{})
-		if opts, ok := body["options"].(map[string]interface{}); ok {
-			for k, v := range opts {
-				ollamaKeys[k] = struct{}{}
-				body[k] = v
-			}
-			delete(body, "options")
-		}
-	}
-
-	res, err := rtr.Resolve(modelName, body)
-	if err != nil {
-		if !cfg.Server.PassthroughUnrouted {
-			available := cfg.VirtualModels()
-			log.Printf("[proxy] rejected unknown model %s (from=%s ua=%s)",
-				logUnknownModel(modelName), r.RemoteAddr, logUserAgent(r.UserAgent()))
-			jsonError(w, fmt.Sprintf("unknown model %q — available models: %v", modelName, available), http.StatusNotFound)
-			return
-		}
+	if res == nil {
 		// Passthrough mode — forward to the default backend.
-		b := cfg.DefaultBackend()
-		if b == nil {
-			jsonError(w, "no backends configured", http.StatusServiceUnavailable)
-			return
-		}
-		backend = b
-		realModel = modelName
+		backend = d.backend
 		if isStreaming {
 			loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(nil), route: unroutedLoopRoute}
 		}
 		log.Printf("[proxy] no route for %s, passing through to %s (from=%s ua=%s)",
-			logUnknownModel(modelName), b.ID, r.RemoteAddr, logUserAgent(r.UserAgent()))
+			logUnknownModel(d.Model), backend.ID, r.RemoteAddr, logUserAgent(r.UserAgent()))
 	} else {
-		realModel = res.RealModel
 		if isStreaming {
-			label := unroutedLoopRoute
-			if res.Route != nil {
-				label = res.Route.VirtualModel // canonical name, not an alias
-			}
-			loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(res.Route), route: label}
+			loopRoute = &streamLoopRoute{cfg: cfg.GetStreamLoopDetection(res.Route), route: d.Target}
 		}
 
 		// ── Request defenders (pre-routing) ────────────────────────────────
-		logVirtual, logReal := logModels(cfg, modelName, realModel)
+		logVirtual, logReal := logModels(cfg, virtualModel, realModel)
 		if s.refuseZeroContent(r.Context(), w, rid, protocol, logVirtual+"→"+logReal, cfg, res.Route, body) {
 			return
 		}
@@ -1212,7 +1189,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		// Apply merged sampling params back to the body
 		for k, v := range res.Params {
 			body[k] = v
-			if ollamaKeys != nil {
+			if ollamaKeys != nil && isOllamaOption(k) {
 				ollamaKeys[k] = struct{}{}
 			}
 		}
@@ -1228,7 +1205,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		clampThinking(body, res.Route.Clamp, backend.Type, ollamaKeys)
 	}
 
-	held.pick(backend.ID, realModel)
+	held.pick(backend.ID, d.metricModel())
 	body["model"] = realModel
 
 	// ── The caller's own login ─────────────────────────────────────────────
@@ -1274,7 +1251,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		}
 	}
 	// A model name is logged only when it names a configured route.
-	logVirtual, logReal := logModels(cfg, modelName, realModel)
+	logVirtual, logReal := logModels(cfg, virtualModel, realModel)
 	if res != nil && len(res.Params) > 0 && rlog.level() >= logger.LevelHeaders {
 		rlog.Headers("[%s] → backend=%s target=%s model=%s→%s auth=%s params=%v",
 			rid, backend.ID, logger.SafeURLString(backend.BaseURL), logVirtual, logReal, authType, logParams(res.Params))
@@ -1292,7 +1269,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	if s.journal != nil {
 		entry := journal.Analyze(body, protocol)
 		entry.RequestID = rid
-		entry.VirtualModel = modelName
+		entry.VirtualModel = virtualModel
+		entry.Streaming = isStreaming
 		entry.RealModel = realModel
 		entry.Backend = backend.ID
 		if res != nil {
@@ -1314,7 +1292,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 				// Any top-level keys injected on Ollama need to land under
 				// body["options"] like the rest of the sampling params.
 				for k := range res.Inject {
-					if _, ok := body[k]; ok {
+					if _, ok := body[k]; ok && isOllamaOption(k) {
 						ollamaKeys[k] = struct{}{}
 					}
 				}
@@ -1387,7 +1365,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// ── Capture: reserve a slot if the SIGUSR1 window is open ─────────────
 	// Reserved here (after successful validation) so that 400/404/500
 	// early-returns do not consume slots from the bounded window.
-	capCtx := s.startCapture(st.capture, r, rid, t0, modelName, realModel, backend.ID, protocol, isStreaming, rawBody, newBody)
+	capCtx := s.startCapture(st.capture, r, rid, t0, virtualModel, realModel, backend.ID, protocol, isStreaming, rawBody, newBody)
 	if capCtx != nil {
 		capCtx.login = held.login
 	}
@@ -1404,7 +1382,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	rp := &httputil.ReverseProxy{
 		Transport:      s.transport,
 		Director:       director(targetURL, backend, held.login, newBody, opts.pathOverride, routeHeaders(res)),
-		ModifyResponse: s.modifyResponse(rid, backendID, modelName, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, r.Context(), capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
+		ModifyResponse: s.modifyResponse(rid, backendID, virtualModel, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, r.Context(), capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// A connection error or a cap hit counts against the backend and
 			// moves the pin; a client that went away, a timeout (backend
@@ -1464,7 +1442,7 @@ type heldRequest struct {
 	bal       *balancer.Balancer
 	login     callerLogin // sent to the backend; "" unless it has forward_caller_authorization
 	backendID string
-	model     string
+	model     string // the label in metrics
 	bytes     int64
 	ctx       context.Context // for metrics; set by start
 	t0        time.Time
@@ -2058,7 +2036,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 		// otherwise the body is cut at the cap as it is read.
 		maxBody := st.cfg.MaxResponseBytes()
 		tooLarge := func(err *responseTooLargeError, streamed bool) {
-			s.metrics.ResponseTooLarge.Add(metricsCtx, 1, telemetry.ResponseLimitAttrs(backendID, realModel, err.limit))
+			s.metrics.ResponseTooLarge.Add(metricsCtx, 1, telemetry.ResponseLimitAttrs(backendID, held.model, err.limit))
 			if streamed {
 				rlog.Request("[%s] upstream response cut off: %s", rid, logger.SafeErr(err))
 				return // the stream's close emits its UsageEvent
@@ -2090,12 +2068,12 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			var parser streamParser
 			var ssep *sseParser
 			if backendType == "ollama" {
-				op := newOllamaParser(backendID, realModel, t0, s.metrics, metricsCtx)
+				op := newOllamaParser(backendID, held.model, t0, s.metrics, metricsCtx)
 				op.lines.max = st.cfg.MaxResponseLineBytes()
 				op.loop = guard
 				parser = op
 			} else {
-				ssep = newSSEParser(backendID, realModel, backendType, t0, s.metrics, metricsCtx)
+				ssep = newSSEParser(backendID, held.model, backendType, t0, s.metrics, metricsCtx)
 				ssep.lines.max = st.cfg.MaxResponseLineBytes()
 				if rlog.level() >= logger.LevelContent {
 					ssep.captureContent = true
@@ -2214,7 +2192,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			var counts usageCounts
 			var answered string
 			if resp.StatusCode == http.StatusOK {
-				counts, answered = extractNonStreamingUsage(data, backendID, realModel, backendType, s.metrics, metricsCtx)
+				counts, answered = extractNonStreamingUsage(data, backendID, held.model, backendType, s.metrics, metricsCtx)
 				if backendType == "openai" {
 					counts = counts.withCacheWriteSplit(headerSplit)
 				}
@@ -2770,9 +2748,7 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.proxyRequest(w, r, proxyOpts{
-		protocol: "openai",
-	})
+	s.proxyRequest(w, r, endpoints["/v1/completions"])
 }
 
 // handleEmbeddings forwards the incoming request to the backend.
@@ -2782,9 +2758,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.proxyRequest(w, r, proxyOpts{
-		protocol: "openai",
-	})
+	s.proxyRequest(w, r, endpoints["/v1/embeddings"])
 }
 
 // estimateTokens returns a rough token count of the request's messages, by the

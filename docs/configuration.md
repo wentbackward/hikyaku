@@ -343,6 +343,29 @@ routes:
 
 `alias` takes a YAML list (`[a, b]` or one `- name` per line) or a single name. Aliases appear in `/v1/models` alongside the canonical name and must be unique across the whole config — an alias may not collide with any `virtual_model` or another route's alias. If the route has no `real_model`, a request via an alias sends the route's canonical `virtual_model` upstream (the upstream never sees the alias). Metrics, journal, and usage events record the name the caller actually used, as with `auto_route`.
 
+### Families of models
+
+A route can serve every model whose name has the same beginning, so that a new model of a provider needs no new route:
+
+```yaml
+routes:
+  - virtual_model: "claude-*"
+    backend: anthropic
+    examples: [claude-opus-5-6, claude-haiku-5-5]   # optional: shown in /v1/models
+    clamp:
+      max_tokens: 32000
+```
+
+- The backend gets the model name that the caller sends, unchanged. So a family has no `real_model`, `alias` or `auto_route`. Everything else works as on any route, `backend_group` included.
+- The `*` stands at the end, after at least one character, and for at least one character. A name longer than 256 bytes, or with a `*` in it, belongs to no family.
+- A route with exactly the requested name or alias always wins. Between two families the longer beginning wins (`claude-opus-*` before `claude-*`). The order in the file does not matter.
+- What no route and no family matches is an unknown model: refused, or sent to the default backend with `passthrough_unrouted`.
+- `auto_route` can lead to a model of a family (`claude-haiku-5-5`), not to `claude-*` itself.
+- `/v1/models` lists the `examples`, never the pattern.
+- Usage events, the journal and captures have `claude-*` as the virtual model and the caller's name as the real model. Metrics have `claude-*` as `model`. The log shows the caller's name only when it is one of the `examples`, else its length.
+
+Callers can use every model that the backend offers under this beginning, future ones included. List single models instead when that matters, for cost say.
+
 ### Virtual models
 
 A virtual model is a named personality layered over a real model. Multiple virtual models can point to the same underlying model with different parameter profiles:
@@ -447,9 +470,10 @@ routes:
 **`inject` semantics**
 
 - Deep merge: maps merge per-leaf-key with the route's value winning; arrays and scalars replace wholesale.
+- `stream` works too, like in `defaults` and `clamp`: the answer is then read as the stream, or the single object, that the backend was asked for. A `model` replaces the model name that is sent, in usage events and metrics as well.
 - No type checking — this is the deliberate escape hatch for arbitrary JSON shapes the proxy doesn't model.
 - Runs *after* `defaults` / `clamp` and *before* `translateParams`, so injecting `chat_template_kwargs.preserve_thinking` and using `enable_thinking: true` together yields a single merged kwargs map at the backend.
-- For Ollama backends, injected keys are folded into `body.options` along with the rest of the sampling params.
+- For Ollama backends, injected keys except `stream` and `model` are folded into `body.options` along with the rest of the sampling params.
 
 Every request gets its own copy of the values in `defaults`, `clamp` and `inject`, maps and lists included. What the proxy adds to one request (`enable_thinking`, `stream_options.include_usage`, a `system_prompt`) never reaches another request or the loaded configuration.
 
@@ -1029,6 +1053,13 @@ Each applied config is a new **generation**: the config passed to `New` is gener
 The request's log lines are capped at the generation's configured level as well as the process-wide one (see above).
 
 A host that holds a client's upload, reloads, then releases the body therefore cannot get the request served by a config the hook did not see. A non-nil error ends the request with no upstream contact: `503` with `{"error":"request not admitted"}`, or the status of a `*hikyaku.AdmissionError` in the error chain (400–599). The error text is logged, never sent to the client. `/health` does not call the hook; neither do requests that end before routing (wrong method, unreadable or invalid body, or a body over `max_request_body_mb`, which is read from the live config before the body arrives). The hook runs on the request path and must be cheap.
+
+### Embedding: where a request goes
+
+`Generation.Decide(r, body)` answers what the proxy does with a request: the model name the caller sent, the route it leads to (by its `virtual_model`, also for an alias), the route that `auto_route` picks, the model name for the backend, the backend or the group, the protocol, and whether the answer is a stream after the route's `defaults`, `clamp` and `inject`. The proxy serves requests with the same function, so an embedder that checks a request first need not copy the rules. `ErrUnknownModel`, `ErrInvalidBody`, `ErrNotRouted` and `ErrNoBackend` say that the proxy refuses the request.
+
+- **Same configuration.** Call it on `Server.Generation()`, keep the generation's `ID()` in the request context, and refuse another one in `WithGenerationAdmission`: a reload can come in between.
+- **Access rules need `Route`, `Target` and `Model`.** For a family, `Route` is `claude-*` for every model, those that do not exist yet included, and `Model` is the caller's own text. For an alias or an `auto_route`, `Model` alone does not say what is reached. Treat `Model` as foreign text wherever you log, store or show it, and so `RealModel` when `Family` is true or `Route` is empty.
 
 ## Environment variables
 

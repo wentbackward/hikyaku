@@ -106,10 +106,18 @@ func (r *Router) resolve(modelName string, body map[string]interface{}, depth in
 
 	// Fall back to the route's canonical name, not the requested one: when
 	// the request arrived via an alias, the upstream only knows the model
-	// the route actually names. Identical for non-alias requests.
+	// the route actually names. Identical for non-alias requests. A family
+	// has no name of its own: the requested one is sent. A model that inject
+	// sets is what the backend gets in any case.
 	realModel := route.RealModel
-	if realModel == "" {
+	switch {
+	case route.Family():
+		realModel = modelName
+	case realModel == "":
 		realModel = route.VirtualModel
+	}
+	if m, ok := route.Inject["model"].(string); ok {
+		realModel = m
 	}
 
 	return &Resolution{

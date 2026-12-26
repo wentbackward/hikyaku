@@ -242,11 +242,12 @@ Every setting, generated from the code that loads it. How to use them is in
 
 | Setting | Type | Default | Allowed | Reload | Meaning |
 |---|---|---|---|---|---|
-| `virtual_model` | string | *required* |  | yes | The model name callers use. |
+| `virtual_model` | string | *required* |  | yes | The model name callers use. A * at its end makes the route serve a family of models: every name with that beginning that no other route has. |
 | `alias` | list of string, or one name |  |  | yes | Further names for the same route. |
 | `backend` | string |  | a backend; *checked* | yes | Backend that serves the route. |
 | `backend_group` | string |  | a group | yes | Group that serves the route, instead of one backend. |
-| `real_model` | string | virtual_model |  | yes | Model name sent to the backend. |
+| `examples` | list of string |  |  | yes | For a family: model names of it that /v1/models shows. |
+| `real_model` | string | virtual_model |  | yes | Model name sent to the backend. A family has none: the name the caller sends is used. |
 | `context_length` | integer | `0` | 0 or more | yes | Context length in tokens that /v1/models shows for the route. 0 shows none. |
 | `defaults` | map of any value |  |  | yes | Request parameters used when the caller does not send them. |
 | `clamp` | map of any value |  |  | yes | Request parameters that replace what the caller sends. |
@@ -459,6 +460,7 @@ The proxy refuses a configuration that breaks one of these.
 
 - At most one backend is the default.
 - A name is used once, as a virtual_model or as an alias.
+- A virtual_model has at most one *, at its end and after at least one character. Such a route has no alias, real_model or auto_route, and its examples belong to the family. Other routes have no examples, and an alias has no *.
 - A route has backend or backend_group, not both. It may have neither only with auto_route.
 - At most one of prepend, append and replace is set.
 - With ports, id and base_url both contain {port}.

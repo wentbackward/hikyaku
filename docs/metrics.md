@@ -22,6 +22,8 @@ All metrics are exported via OpenTelemetry with a Prometheus exporter. Default e
 | `hikyaku_zero_content_blocked_total` | Counter | `route` | Large requests stopped by [zero-content detection](configuration.md#request-defenders) because their last user message is empty |
 | `hikyaku_panics_recovered_total` | Counter | `where` | Panics the proxy recovered from, by the piece of work they ended ([values](security.md#faults-in-the-proxy)). Any increase is a bug to report |
 
+`model` is the real model; for a [family of models](configuration.md#families-of-models) it is the pattern, such as `claude-*`.
+
 ## Token counters
 
 `llm_prompt_tokens_total`, `llm_completion_tokens_total` and

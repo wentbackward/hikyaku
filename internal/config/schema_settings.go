@@ -231,11 +231,12 @@ var settingInfo = map[reflect.Type]map[string]info{
 		"rename": {text: "New names of headers, by their old one. A credential header is neither renamed nor the new name; Accept-Encoding and headers that belong to one connection cannot be the new name."},
 	},
 	reflect.TypeOf(Route{}): {
-		"virtual_model":      {text: "The model name callers use.", required: true},
+		"virtual_model":      {text: "The model name callers use. A * at its end makes the route serve a family of models: every name with that beginning that no other route has.", required: true},
+		"examples":           {text: "For a family: model names of it that /v1/models shows."},
 		"alias":              {text: "Further names for the same route.", alsoAccepts: "one name"},
 		"backend":            {text: "Backend that serves the route.", ref: RefBackend, enforced: true},
 		"backend_group":      {text: "Group that serves the route, instead of one backend.", ref: RefGroup},
-		"real_model":         {text: "Model name sent to the backend.", defaultNote: "virtual_model"},
+		"real_model":         {text: "Model name sent to the backend. A family has none: the name the caller sends is used.", defaultNote: "virtual_model"},
 		"context_length":     {text: "Context length in tokens that /v1/models shows for the route. 0 shows none.", min: limit(0)},
 		"defaults":           {text: "Request parameters used when the caller does not send them."},
 		"clamp":              {text: "Request parameters that replace what the caller sends."},
@@ -298,6 +299,9 @@ func schemaRules(hardened bool) []Rule {
 	rules := []Rule{
 		{ID: "one_default_backend", Settings: []string{"backends[].default"}, Text: "At most one backend is the default."},
 		{ID: "unique_model_names", Settings: []string{"routes[].virtual_model", "routes[].alias"}, Text: "A name is used once, as a virtual_model or as an alias."},
+		{ID: "model_family", Settings: []string{"routes[].virtual_model", "routes[].examples", "routes[].alias", "routes[].real_model", "routes[].auto_route"},
+			Text: "A virtual_model has at most one *, at its end and after at least one character. Such a route has no alias, real_model or auto_route, " +
+				"and its examples belong to the family. Other routes have no examples, and an alias has no *."},
 		{ID: "one_route_target", Settings: []string{"routes[].backend", "routes[].backend_group", "routes[].auto_route"},
 			Text: "A route has backend or backend_group, not both. It may have neither only with auto_route."},
 		{ID: "one_system_prompt_change", Settings: []string{"routes[].system_prompt.prepend", "routes[].system_prompt.append", "routes[].system_prompt.replace"},

@@ -142,7 +142,10 @@ backends:`, captureFolder)
 		}
 		fmt.Fprintf(&b, `
   - virtual_model: %[1]s-auto
-    auto_route: {text: %[1]s-one, vision: %[1]s-group}`, f.typ)
+    auto_route: {text: %[1]s-one, vision: %[1]s-group}
+  - virtual_model: "%[1]s-family-*"
+    backend: %[1]s-one
+    examples: [%[1]s-family-a]`, f.typ)
 	}
 	return b.String() + "\n"
 }
@@ -193,7 +196,7 @@ func unsetSettings(vals []reflect.Value, path string) []string {
 func everySettingRequests() []*everySettingRequest {
 	out := make([]*everySettingRequest, 0, 128)
 	for typ, path := range map[string]string{"openai": "/v1/chat/completions", "anthropic": "/v1/messages", "ollama": "/api/chat"} {
-		for _, model := range []string{"-one", "-one-alias", "-group", "-group-alias", "-auto"} {
+		for _, model := range []string{"-one", "-one-alias", "-group", "-group-alias", "-auto", "-family-b"} {
 			for _, members := range []string{
 				`"stream":false`,
 				`"stream":true`,

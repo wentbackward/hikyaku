@@ -19,6 +19,8 @@
 //     that binds the applied config into its attested identity; with
 //     Server.ApplyConfig refusing (NonReloadableError) any config it could
 //     only apply in part;
+//   - Generation.Decide — where a request goes under a generation: route,
+//     target, model, backend or group, stream; by the function that serves it;
 //   - ConfigSchema and WithStrictSettings — a description of every setting, to
 //     build forms and checks from, and the refusal of settings that do not
 //     exist.
@@ -94,6 +96,10 @@ type (
 	// AdmissionError lets a GenerationAdmission hook choose the refused
 	// request's status (default 503).
 	AdmissionError = proxy.AdmissionError
+	// Decision is where a request goes and how it is served; see
+	// Generation.Decide, which an embedder asks to check a request before core
+	// serves it.
+	Decision = proxy.Decision
 	// NonReloadableError is Server.ApplyConfig's refusal of a config that
 	// changes fields only a restart applies; Fields lists their YAML paths.
 	NonReloadableError = config.NonReloadableError
@@ -229,6 +235,14 @@ func WithCaptureFilter(f CaptureFilter) Option {
 func WithGenerationAdmission(f GenerationAdmission) Option {
 	return proxy.WithGenerationAdmission(f)
 }
+
+// What Generation.Decide answers for a request that core refuses.
+var (
+	ErrNotRouted    = proxy.ErrNotRouted    // the path is none that is routed by a model
+	ErrInvalidBody  = proxy.ErrInvalidBody  // the body is no JSON object
+	ErrUnknownModel = proxy.ErrUnknownModel // no route serves the model
+	ErrNoBackend    = proxy.ErrNoBackend    // there is no backend at all
+)
 
 // NonReloadableFields lists the YAML paths of the config fields a reload
 // cannot apply (listen address, TLS files and floor, outbound pool, metrics

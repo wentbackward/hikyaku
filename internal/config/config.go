@@ -217,6 +217,7 @@ type Route struct {
 	Alias            AliasList              `yaml:"alias"` // additional names that resolve to this route
 	Backend          string                 `yaml:"backend"`
 	BackendGroup     string                 `yaml:"backend_group"` // LB group reference; mutually exclusive with backend:
+	Examples         []string               `yaml:"examples"`      // of a family: names shown in /v1/models
 	RealModel        string                 `yaml:"real_model"`
 	ContextLength    int                    `yaml:"context_length"` // shown in /v1/models; 0 = not shown
 	Defaults         map[string]interface{} `yaml:"defaults"`
@@ -284,7 +285,7 @@ type Config struct {
 	Groups            map[string]*GroupConfig `yaml:"groups"`
 
 	backendByID  map[string]*Backend
-	routeByModel map[string]*Route
+	routes       routeIndex
 	deprecations []string // notices for deprecated keys found at load
 	warnings     []string // notices for settings that load but have no effect
 	unknown      []UnknownSetting
@@ -407,7 +408,6 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 		cfg.backendByID[cfg.Backends[i].ID] = &cfg.Backends[i]
 	}
 
-	cfg.routeByModel = make(map[string]*Route, len(cfg.Routes))
 	for i := range cfg.Routes {
 		r := &cfg.Routes[i]
 		if r.Defaults == nil {
@@ -416,11 +416,8 @@ func parse(raw []byte, source string, lookup func(string) string, opts []ParseOp
 		if r.Clamp == nil {
 			r.Clamp = make(map[string]interface{})
 		}
-		cfg.routeByModel[r.VirtualModel] = r
-		for _, a := range r.Alias {
-			cfg.routeByModel[a] = r
-		}
 	}
+	cfg.routes = indexRoutes(cfg.Routes)
 
 	return &cfg, nil
 }
@@ -761,6 +758,9 @@ func validateRoutes(routes []Route, backendIDs map[string]bool) error {
 			return errorf("duplicate virtual_model %q", logSafe(r.VirtualModel))
 		}
 		seen[r.VirtualModel] = true
+		if err := validateFamily(r); err != nil {
+			return err
+		}
 
 		// backend: and backend_group: are mutually exclusive
 		if r.Backend != "" && r.BackendGroup != "" {
@@ -815,8 +815,19 @@ func (c *Config) Backend(id string) (*Backend, bool) {
 	return b, ok
 }
 
+// Route returns the route that serves requests for model: the one with that
+// virtual_model or alias, else the family (Route.Family) with the longest
+// matching beginning.
 func (c *Config) Route(model string) (*Route, bool) {
-	r, ok := c.routeByModel[model]
+	r := c.routes.find(model)
+	return r, r != nil
+}
+
+// RouteNamed returns the route whose virtual_model or alias is name, a
+// family's pattern included. Unlike Route it never matches a name that is not
+// in the configuration.
+func (c *Config) RouteNamed(name string) (*Route, bool) {
+	r, ok := c.routes.names[name]
 	return r, ok
 }
 
@@ -902,13 +913,21 @@ func isLoopbackHost(h string) bool {
 	return strings.HasPrefix(h, "127.")
 }
 
-// VirtualModels returns all configured virtual model names, including
-// route aliases — every name a request may use in its "model" field.
+// ModelNames returns the configured names that a request can use for the
+// route: its virtual_model and aliases, or for a family its examples.
+func (r *Route) ModelNames() []string {
+	if r.Family() {
+		return slices.Clone(r.Examples)
+	}
+	return append([]string{r.VirtualModel}, r.Alias...)
+}
+
+// VirtualModels returns the configured model names of all routes
+// (Route.ModelNames). A family serves more names than these.
 func (c *Config) VirtualModels() []string {
 	names := make([]string, 0, len(c.Routes))
 	for i := range c.Routes {
-		names = append(names, c.Routes[i].VirtualModel)
-		names = append(names, c.Routes[i].Alias...)
+		names = append(names, c.Routes[i].ModelNames()...)
 	}
 	return names
 }

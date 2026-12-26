@@ -23,14 +23,7 @@ func (c *Config) brokenReferences() []string {
 			add(`backend "`, b.ID, `": there is no group "`, b.Group, `"`)
 		}
 	}
-	routes := make(map[string]*Route, len(c.Routes))
-	for i := range c.Routes {
-		r := &c.Routes[i]
-		routes[r.VirtualModel] = r
-		for _, alias := range r.Alias {
-			routes[alias] = r
-		}
-	}
+	routes := indexRoutes(c.Routes)
 	for i := range c.Routes {
 		r := &c.Routes[i]
 		if _, ok := c.Groups[r.BackendGroup]; r.BackendGroup != "" && !ok {
@@ -40,7 +33,7 @@ func (c *Config) brokenReferences() []string {
 			continue
 		}
 		for _, target := range []struct{ key, name string }{{"text", r.AutoRoute.Text}, {"vision", r.AutoRoute.Vision}} {
-			switch to := routes[target.name]; {
+			switch to := routes.find(target.name); {
 			case to == nil:
 				add(`route "`, r.VirtualModel, `": auto_route.`, target.key, ` names no route: "`, target.name, `": its requests fail`)
 			case to.AutoRoute != nil:

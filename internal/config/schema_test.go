@@ -385,8 +385,20 @@ func TestSchema_InheritanceAgreesWithTheGetters(t *testing.T) {
 
 // ruleBreakers has, per rule of the schema, documents that break only it.
 var ruleBreakers = map[string][]map[string]any{
-	"one_default_backend":      {{"backends": []any{map[string]any{"id": "b", "type": "openai", "base_url": "https://h", "default": true}, map[string]any{"id": "c", "type": "openai", "base_url": "https://h", "default": true}}}},
-	"unique_model_names":       {{"routes[].alias": "m"}, {"routes": []any{map[string]any{"virtual_model": "m", "backend": "b"}, map[string]any{"virtual_model": "m", "backend": "b"}}}},
+	"one_default_backend": {{"backends": []any{map[string]any{"id": "b", "type": "openai", "base_url": "https://h", "default": true}, map[string]any{"id": "c", "type": "openai", "base_url": "https://h", "default": true}}}},
+	"unique_model_names":  {{"routes[].alias": "m"}, {"routes": []any{map[string]any{"virtual_model": "m", "backend": "b"}, map[string]any{"virtual_model": "m", "backend": "b"}}}},
+	"model_family": {
+		{"routes[].virtual_model": "a*b"},
+		{"routes[].virtual_model": "*"},
+		{"routes[].virtual_model": "a**"},
+		{"routes[].alias": "a-*"},
+		{"routes[].examples": []any{"m"}},
+		{"routes[].virtual_model": "a-*", "routes[].examples": []any{"b-1"}},
+		{"routes[].virtual_model": "a-*", "routes[].examples": []any{"a-*"}},
+		{"routes[].virtual_model": "a-*", "routes[].alias": "b"},
+		{"routes[].virtual_model": "a-*", "routes[].real_model": "x"},
+		{"routes[].virtual_model": "a-*", "routes[].auto_route.text": "x", "routes[].auto_route.vision": "x"},
+	},
 	"one_route_target":         {{"routes[].backend_group": "g"}, {"routes[].backend": nil}},
 	"one_system_prompt_change": {{"routes[].system_prompt.prepend": "a", "routes[].system_prompt.append": "b"}},
 	"unique_backend_ids":       {{"backends": []any{map[string]any{"id": "b", "type": "openai", "base_url": "https://h", "group": "g"}, map[string]any{"id": "b", "type": "openai", "base_url": "https://i"}}}},

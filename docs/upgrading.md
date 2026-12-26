@@ -3,6 +3,23 @@
 What changes for a configuration that already loads. Every old configuration
 still loads.
 
+## Unreleased
+
+- **One route can serve a family of models:** `virtual_model: "claude-*"`
+  ([how](configuration.md#families-of-models)). A `*` in a `virtual_model` or an
+  `alias` was a character like others; now it is refused anywhere but at the end of
+  a `virtual_model`, and there with a `real_model`, an `alias` or an `auto_route`.
+- **`stream` in a route's `defaults`, `clamp` or `inject` works fully.** It reached the
+  backend, but the proxy read the answer as the caller had asked for it, so tokens
+  were not counted and stream loop detection did not run. For Ollama it was put
+  under `options`, where it has no effect.
+- **A `model` in a route's `inject`** is now the real model in usage events and
+  metrics too. For Ollama it was put under `options`, and the request had no model.
+- **`stream` in Ollama's `options` is dropped.** It replaced the caller's own `stream`.
+- **Embeddings are never read as a stream,** also when the caller sends
+  `stream: true`.
+- A request body `null` gets a 400, not a 404.
+
 ## After v0.5.13
 
 - **The empty-message filter no longer refuses normal requests.** The filter
