@@ -322,6 +322,8 @@ func schemaRules(hardened bool) []Rule {
 			Text: "A backend with forward_caller_authorization is of type anthropic, has no api_key, and has an https:// base_url (http:// only for this machine). " +
 				"server.api_key is not set. No headers rule of the backend, or of a route that reaches it, touches a credential header, " +
 				"and affinity.key of its group is not one."},
+		{ID: "probe_path", Settings: []string{"groups.*.health_check.path", "groups.*.metrics_scrape.path", "groups.*.monitoring.alive.probes[].path"},
+			Text: "The path of a probe is a path, such as /health or models, and names no scheme and no host."},
 	}
 	rules = append(rules,
 		Rule{ID: "unique_backend_ids", Settings: []string{"backends[].id"}, StrictOnly: true,

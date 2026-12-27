@@ -729,6 +729,9 @@ func validate(cfg *Config) error {
 	if err := validateCallerAuthorization(cfg); err != nil {
 		return err
 	}
+	if err := validateProbePaths(cfg); err != nil {
+		return err
+	}
 	return validateStreamLoop(cfg)
 }
 

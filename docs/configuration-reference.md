@@ -470,6 +470,7 @@ The proxy refuses a configuration that breaks one of these.
 - max_response_line_mb is at most max_response_body_mb.
 - hard_threshold is at most threshold, in the values a route ends up with.
 - A backend with forward_caller_authorization is of type anthropic, has no api_key, and has an https:// base_url (http:// only for this machine). server.api_key is not set. No headers rule of the backend, or of a route that reaches it, touches a credential header, and affinity.key of its group is not one.
+- The path of a probe is a path, such as /health or models, and names no scheme and no host.
 - The gateway needs server.tls.cert and server.tls.key, or allow_plaintext. A program that embeds the proxy can supply the certificate itself.
 - Metrics on an address that other machines can reach need tls.cert and tls.key, or allow_plaintext.
 

@@ -133,14 +133,19 @@ func (e *ScrapeError) Error() string {
 // the base path entirely, so "/health" on base ".../v1" resolves to
 // ".../health". This avoids duplicate API prefixes when the base URL already
 // includes one (e.g. base=".../v1", path="/v1/models" → ".../v1/models").
+//
+// The result is always at the host of the base URL, which the login in it is
+// meant for. A probe path that is no path (the config loader refuses it) is
+// taken as the text of one, and a base URL that does not parse is returned as it
+// is: the request for it fails.
 func resolveProbeURL(baseURL, probePath string) string {
 	base, err := url.Parse(baseURL)
 	if err != nil {
-		return baseURL + probePath // fallback to naive concat
+		return baseURL
 	}
-	ref, err := url.Parse(probePath)
-	if err != nil {
-		return baseURL + probePath
+	ref := &url.URL{Path: probePath}
+	if config.IsProbePath(probePath) {
+		ref, _ = url.Parse(probePath) // it parses
 	}
 	return base.ResolveReference(ref).String()
 }

@@ -1,8 +1,9 @@
 # Upgrading
 
 What changes for a configuration that already loads. Every old configuration still
-loads, with one exception: a route with a `*` in a `virtual_model` or an `alias`,
-such as `"qwen*"` with a `real_model`, can be refused (first entry below).
+loads, with two exceptions: the path of a probe that is not a path (*After v0.5.15*),
+and a route with a `*` in a `virtual_model` or an `alias`, such as `"qwen*"` with a
+`real_model` (*After v0.5.14*).
 
 ## After v0.5.15
 
@@ -31,6 +32,13 @@ such as `"qwen*"` with a `real_model`, can be refused (first entry below).
 - **Callers who leave no longer make a backend look slow.** Each counted as a timeout
   for `least_loaded` and `sticky_least_loaded`, so a backend with impatient callers was
   chosen less often. The same goes for faults of the proxy itself.
+- **The path of a probe must be a path.** Concerns `health_check.path`,
+  `metrics_scrape.path` and `monitoring.alive.probes[].path` of a group. One that does
+  not parse, such as `@other-host:9100/x`, or that names a host, such as
+  `http://other-host/health`, is refused at start and at reload. The first kind was put
+  behind `base_url` as text, so the probe, with the user and password in `base_url`,
+  could go to another host. Paths such as `/health`, `models` and `/metrics?format=text`
+  work as before.
 - **Every request line in the log has `end=`**, not only those of streams.
 
 ## After v0.5.14

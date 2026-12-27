@@ -418,6 +418,11 @@ var ruleBreakers = map[string][]map[string]any{
 		{"backends[].forward_caller_authorization": true, "routes[].headers.add": map[string]any{"X-Api-Key": "k"}},
 		{"backends[].forward_caller_authorization": true, "groups.*.affinity.key": "header:Authorization"},
 	},
+	"probe_path": {
+		{"groups.*.health_check.path": "@other:80/x"},
+		{"groups.*.metrics_scrape.path": "//other/x"},
+		{"groups.*.monitoring.alive.probes[].path": "http://other/x"},
+	},
 	"gateway_tls":         {{"server.allow_plaintext": false}, {"server.allow_plaintext": false, "server.tls.cert": "/c"}},
 	"metrics_tls":         {{"telemetry.prometheus.enabled": true, "telemetry.prometheus.host": "0.0.0.0"}},
 	"hardened_openai_tls": {{"backends[].type": "openai", "backends[].base_url": "http://provider.example"}},

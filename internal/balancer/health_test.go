@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -50,5 +52,48 @@ func TestScrapeMetrics_DecodedSizeCapped(t *testing.T) {
 func TestScrapeTooLargeError_IsSafe(t *testing.T) {
 	if got := errScrapeTooLarge.SafeError(); got != "metrics scrape exceeds 16777216 bytes" {
 		t.Errorf("SafeError = %q", got)
+	}
+}
+
+// Whatever the path of a probe is, the request goes to the host of base_url,
+// which its user part is meant for.
+func TestResolveProbeURL_StaysAtTheBaseURL(t *testing.T) {
+	bases := []string{"http://u:p@host:9000", "https://token@host", "http://u:p@host:9000/v1", "http://host/v1/", "http://[::1]:9"}
+	parts := []string{"@", ":", "/", "//", "other", "80", ".", "..", "?", "#", "%", "%2f", "http", "user", " ", "\\", "[", "]", "\n", "é", "x"}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		var path strings.Builder
+		for range rnd.IntN(8) {
+			path.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		base := bases[rnd.IntN(len(bases))]
+		want, _ := url.Parse(base)
+		to := resolveProbeURL(base, path.String())
+		got, err := url.Parse(to)
+		if err != nil {
+			t.Fatalf("%q and %q: %v", base, path.String(), err)
+		}
+		if got.Scheme != want.Scheme || got.Host != want.Host || got.User.String() != want.User.String() {
+			t.Fatalf("%q and %q make %q", base, path.String(), to)
+		}
+	}
+	// An address that is none gets nothing put behind it.
+	if to := resolveProbeURL("http://u:p@host:port", "x@other/y"); strings.Contains(to, "other") {
+		t.Errorf("an address that does not parse makes %q", to)
+	}
+}
+
+func TestResolveProbeURL_JoinsPaths(t *testing.T) {
+	for _, c := range [][3]string{
+		{"http://host/v1", "models", "http://host/models"},
+		{"http://host/v1/", "models", "http://host/v1/models"},
+		{"http://host", "models", "http://host/models"},
+		{"http://host/v1", "/health?full=1", "http://host/health?full=1"},
+		{"http://host/v1", "/a%2Fb", "http://host/a%2Fb"},
+		{"http://host/v1/", "../up", "http://host/up"},
+	} {
+		if got := resolveProbeURL(c[0], c[1]); got != c[2] {
+			t.Errorf("%s and %s make %s, want %s", c[0], c[1], got, c[2])
+		}
 	}
 }
