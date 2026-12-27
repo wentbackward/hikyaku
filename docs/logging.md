@@ -51,6 +51,7 @@ Levels 0, 1 and 2 never contain request or response **content** or other caller-
 - **The request line:** the method and the API path (one of the fixed endpoint paths; the query string is never logged).
 - **Model names from config:** a model name appears only when it is a configured route or alias, together with the real model it resolves to. Any other name, and the real model a `passthrough_unrouted` request copies from it, appears as `<unknown model len=N>`. For a [family of models](configuration.md#families-of-models) the log has its pattern, and the name the caller sent only when it is one of the `examples`, else `<model len=N>`.
 - **Routing from config:** backend id, backend base URL and upstream URL (scheme, host and path only; never a query string, fragment or user info), auth type, stream-loop route label, and the upstream response id on a stream-loop trip line (up to 64 token characters, otherwise its length). The startup probe lists the model ids a backend reports the same way (up to 128 token characters each, otherwise the length).
+- **A login in a `base_url`** is in no log line at any level, no capture and no answer of the proxy. A password with a `/`, `?` or `#` that is not escaped (`https://user:pass/word@host`) reads as a host and a path. So an address with an `@` behind its host is shown as its length only, and an error of a request to it without the name of a host: `no such host`. Escape such characters: `%2F`, `%3F`, `%23`.
 - **Load balancing (inspect builds only, level 0):** `[lb]` lines name an affinity key, a caller header value or a fingerprint of the client's session ID or of the first user message, only as the first 8 hex digits of its HMAC-SHA256 under a per-process random key (`affinity=1a2b3c4d`), so a low-entropy key cannot be recovered by hashing guesses. The hardened build compiles these lines out.
 - **Status and sizes:** HTTP status, `upstream error status=N body_bytes=N`, byte counts, and on a request's line how it ended, `end=` one of the fixed [`EndReason`](metrics.md#per-request-usage-events) words.
 - **Parameters:** merged sampling parameters, numbers and booleans as they are, every string as `<string len=N>` and every object as `<object len=N>`, its number of members.
@@ -59,7 +60,7 @@ Levels 0, 1 and 2 never contain request or response **content** or other caller-
 - **The client (levels 0 and 2):** the first token of `User-Agent` when it is a known client, such as `curl/8.5.0`, with the rest as its length. Otherwise only the length.
 - **Caller network address:** the remote address on level-0 unknown-model lines.
 - **Errors**, rendered by allowlist from their structure, never from their text. Only these parts are printed:
-  - URL errors: the operation and the URL as scheme, host and path. A URL with an `@` behind its host is shown as its length only, in every log line: a password with a `/`, `?` or `#` that is not escaped (`https://user:pass/word@host`) reads as a path.
+  - URL errors: the operation and the URL as scheme, host and path.
   - Network errors: the operation, network and addresses.
   - DNS errors: the name and whether it was not found or timed out.
   - TLS and x509 errors: a fixed description of their kind.

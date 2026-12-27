@@ -339,3 +339,25 @@ func enableCapture(t *testing.T, s *Server, maxMessages int) string {
 	}
 	return dir
 }
+
+// A capture of a request whose backend is down has no part of the login in its
+// base_url, here one that reads as a host and a path.
+func TestCapture_HasNoLoginOfABaseURL(t *testing.T) {
+	dir := t.TempDir()
+	s := newLoginServer(t, `
+server: {allow_plaintext: true}
+sig_message_capture: {enabled: true, output_folder: "`+dir+`", max_messages: 1}
+backends: [{id: be, type: openai, base_url: "http://SECRET/SECRETREST@h.example"}]
+routes: [{virtual_model: m, backend: be}]
+`, WithTransportFactory(backendAt{down: true}))
+	s.Capture().Arm()
+	serveLogin(s, "/v1/chat/completions", `{"model":"m","messages":[]}`, nil)
+	files := listCaptureFiles(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("%d capture files", len(files))
+	}
+	data, _ := os.ReadFile(files[0])
+	if got := string(data); strings.Contains(got, "SECRET") || !strings.Contains(got, "upstream error: no such host") {
+		t.Errorf("captured %s", got)
+	}
+}

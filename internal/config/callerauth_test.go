@@ -128,3 +128,14 @@ func TestCallerAuthorization_AffinityKeyIsNotTheLogin(t *testing.T) {
 		}
 	}
 }
+
+// An error about a base_url leaves out the login in it: an embedder may show the
+// error's text, and level 3 logs it.
+func TestCallerAuthorization_ErrorHasNoLoginOfTheBaseURL(t *testing.T) {
+	for _, login := range []string{"SECRETUSER:SECRETPASS", "SECRETUSER:SECRET%zz", "SECRET/SECRETREST"} {
+		_, err := Parse([]byte("backends: [{id: be, type: anthropic, forward_caller_authorization: true, base_url: \"http://" + login + "@h.example\"}]"))
+		if err == nil || !strings.Contains(err.Error(), "requires an https:// base_url") || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%v", err)
+		}
+	}
+}

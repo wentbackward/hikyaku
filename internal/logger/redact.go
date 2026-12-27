@@ -40,7 +40,8 @@ type SafeError interface {
 // renders the first error of a known type from its safe fields only:
 //
 //   - a SafeError: its SafeError();
-//   - *url.Error: the operation, the URL as SafeURLString renders it, and its cause;
+//   - *url.Error: the operation, the URL as SafeURLString renders it, and its
+//     cause, without names and addresses if the URL is not shown;
 //   - *net.OpError: the operation, network, addresses and cause;
 //   - *os.SyscallError: the system call and cause;
 //   - *net.DNSError: the name looked up and whether it was not found or
@@ -187,7 +188,11 @@ func renderKnown(err error) (string, bool) {
 	case SafeError:
 		return e.SafeError(), true
 	case *url.Error:
-		return fmt.Sprintf("%s %s: %s", e.Op, SafeURLString(e.URL), SafeErr(e.Err)), true
+		cause := SafeErr
+		if hidesPlace(e.URL) {
+			cause = errKind
+		}
+		return fmt.Sprintf("%s %s: %s", e.Op, SafeURLString(e.URL), cause(e.Err)), true
 	case *net.OpError:
 		var b strings.Builder
 		b.WriteString(e.Op)
@@ -211,13 +216,7 @@ func renderKnown(err error) (string, bool) {
 	case *os.SyscallError:
 		return e.Syscall + ": " + SafeErr(e.Err), true
 	case *net.DNSError:
-		switch {
-		case e.IsNotFound:
-			return "lookup " + e.Name + ": no such host", true
-		case e.IsTimeout:
-			return "lookup " + e.Name + ": timeout", true
-		}
-		return "lookup " + e.Name + ": dns error", true
+		return "lookup " + e.Name + ": " + dnsKind(e), true
 	case *fs.PathError:
 		return e.Op + " " + e.Path + ": " + SafeErr(e.Err), true
 	case *http.MaxBytesError:
@@ -249,28 +248,124 @@ func renderKnown(err error) (string, bool) {
 }
 
 // SafeURL renders u with its scheme, host and path only: no user info (a
-// credential), query string (caller text the proxy forwards) or fragment.
+// credential), query string (caller text the proxy forwards) or fragment. One with
+// an @ behind its host is rendered as its length: a login with a "/", "?" or "#"
+// that is not escaped (https://user:pass/word@host) reads as a host and a path,
+// and nothing tells it from them.
 func SafeURL(u *url.URL) string {
-	if u == nil {
+	switch {
+	case u == nil:
 		return ""
+	case atBehindHost(u):
+		return fmt.Sprintf("<url with an @ behind its host, len=%d>", len(u.String()))
 	}
+	return schemeHostPath(u)
+}
+
+// SafeURLString is SafeURL for a URL in string form; one that does not parse
+// is rendered as its length.
+func SafeURLString(s string) string {
+	u, err := url.Parse(s)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("<unparsable url len=%d>", len(s))
+	case atBehindHost(u):
+		return fmt.Sprintf("<url with an @ behind its host, len=%d>", len(s))
+	}
+	return schemeHostPath(u)
+}
+
+func schemeHostPath(u *url.URL) string {
 	c := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}
 	return c.String()
 }
 
-// SafeURLString is SafeURL for a URL in string form; one that does not parse
-// is rendered as its length. So is one with an @ behind its host: a password with
-// a "/", "?" or "#" that is not escaped (https://user:pass/word@host) reads as a
-// path, and nothing tells it from one.
-func SafeURLString(s string) string {
-	u, err := url.Parse(s)
-	if err != nil {
-		return fmt.Sprintf("<unparsable url len=%d>", len(s))
+func atBehindHost(u *url.URL) bool { return strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") }
+
+// hidesPlace reports whether SafeURLString renders address as its length. Any part
+// of it can then be of a login, the host to connect to included.
+func hidesPlace(address string) bool {
+	u, err := url.Parse(address)
+	return err != nil || atBehindHost(u)
+}
+
+// SafeRequestURL is SafeURL for the URL u of a request to the backend at baseURL,
+// which holds parts of that address and perhaps a caller's query string.
+func SafeRequestURL(baseURL string, u *url.URL) string {
+	switch {
+	case u == nil:
+		return ""
+	case hidesPlace(baseURL):
+		return SafeURLString(baseURL)
 	}
-	if strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
-		return fmt.Sprintf("<url with an @ behind its host, len=%d>", len(s))
+	return schemeHostPath(u)
+}
+
+// RequestErr is err, of a request to the backend at baseURL, as an answer, a
+// capture and every level of the log may have it: its text does not quote the URL,
+// and has no name or address if they can be of a login (hidesPlace). SafeErr
+// renders it as it does err. Classify err before: the result does not wrap it.
+func RequestErr(baseURL string, err error) error {
+	place := SafeURLString
+	if hidesPlace(baseURL) {
+		// The request's own URL has lost the "?" and the "#" part.
+		place = func(string) string { return SafeURLString(baseURL) }
 	}
-	return SafeURL(u)
+	cause, safe := err, ""
+	for u := (*url.Error)(nil); errors.As(cause, &u) && u.Err != nil; {
+		if safe == "" {
+			safe = u.Op + " " + place(u.URL) + ": "
+		}
+		cause = u.Err
+	}
+	switch {
+	case hidesPlace(baseURL):
+		return &requestError{text: errKind(cause), safe: safe + errKind(cause)}
+	case safe != "":
+		return &requestError{text: cause.Error(), safe: safe + SafeErr(cause)}
+	}
+	return err
+}
+
+type requestError struct{ text, safe string }
+
+func (e *requestError) Error() string     { return e.text }
+func (e *requestError) SafeError() string { return e.safe }
+
+// errKind is SafeErr without the names and addresses of a network error: only its
+// innermost cause, such as "connection refused".
+func errKind(err error) string {
+	for {
+		if safe, ok := err.(SafeError); ok {
+			return safe.SafeError()
+		}
+		if dns, ok := err.(*net.DNSError); ok { //nolint:errorlint // one chain link; the loop does the walking
+			return dnsKind(dns)
+		}
+		var in error
+		switch u := err.(type) { //nolint:errorlint // as above
+		case interface{ Unwrap() error }:
+			in = u.Unwrap()
+		case interface{ Unwrap() []error }:
+			if all := u.Unwrap(); len(all) > 0 {
+				in = all[0]
+			}
+		}
+		if in == nil {
+			return SafeErr(err)
+		}
+		err = in
+	}
+}
+
+func dnsKind(e *net.DNSError) string {
+	switch {
+	case e.IsNotFound:
+		return "no such host"
+	case e.IsTimeout:
+		return "timeout"
+	}
+	return "dns error"
 }
 
 // SafeToken returns s when it is 1 to maxLen token characters (letters,

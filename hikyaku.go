@@ -368,7 +368,8 @@ func ApplyLogLevel(cfg *Config) {
 func SafeErr(err error) string { return logger.SafeErr(err) }
 
 // SafeURL renders u for a log line: scheme, host and path only, never user
-// info (a credential), a query string (caller text) or a fragment.
+// info (a credential), a query string (caller text) or a fragment. One with an @
+// behind its host is its length: a login with an unescaped "/" reads as a path.
 func SafeURL(u *url.URL) string { return logger.SafeURL(u) }
 
 // ClientTLSConfig builds the outbound (proxy→backend) TLS config for the given

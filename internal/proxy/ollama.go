@@ -111,6 +111,7 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		err = logger.RequestErr(backend.BaseURL, err)
 		log.Printf("[proxy] /api/tags upstream error backend=%s: %v", backend.ID, logger.SafeErr(err))
 		st.log.BodyErr("[proxy] /api/tags upstream error detail", err)
 		refuse(w, r, "upstream error: "+err.Error(), http.StatusBadGateway)
@@ -126,7 +127,7 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTagsResponseBytes+1))
 	if err != nil {
-		refuse(w, r, "failed to read upstream response: "+err.Error(), http.StatusBadGateway)
+		refuse(w, r, "failed to read upstream response: "+logger.RequestErr(backend.BaseURL, err).Error(), http.StatusBadGateway)
 		return
 	}
 	if len(data) > maxTagsResponseBytes {

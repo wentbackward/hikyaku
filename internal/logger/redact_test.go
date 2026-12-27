@@ -177,6 +177,13 @@ func TestSafeURL(t *testing.T) {
 		if got, want := SafeURLString(address), fmt.Sprintf("<url with an @ behind its host, len=%d>", len(address)); got != want {
 			t.Errorf("SafeURLString(%s) = %q, want %q", address, got, want)
 		}
+		u, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := SafeURL(u), fmt.Sprintf("<url with an @ behind its host, len=%d>", len(address)); got != want {
+			t.Errorf("SafeURL(%s) = %q, want %q", address, got, want)
+		}
 	}
 }
 

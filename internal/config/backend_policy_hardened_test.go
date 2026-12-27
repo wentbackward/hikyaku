@@ -4,6 +4,7 @@ package config
 
 import (
 	"crypto/tls"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +17,13 @@ func TestHardenedBackendPolicy_OpenAIRequiresHTTPS(t *testing.T) {
 	httpOpenAI := &Backend{ID: "oai", Type: "openai", BaseURL: "http://api.openai.com/v1"}
 	if err := hardenedBackendPolicy(httpOpenAI); err == nil {
 		t.Error("http openai backend must be rejected in hardened build")
+	}
+
+	for _, login := range []string{"SECRETUSER:SECRETPASS", "SECRETUSER:SECRET%zz", "SECRET/SECRETREST"} {
+		err := hardenedBackendPolicy(&Backend{ID: "oai", Type: "openai", BaseURL: "http://" + login + "@h.example"})
+		if err == nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("the error has a part of the login: %v", err)
+		}
 	}
 
 	// Non-openai lanes are unrestricted (local ollama / vllm over http).

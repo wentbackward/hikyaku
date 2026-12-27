@@ -1448,6 +1448,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	backendID := backend.ID
 
 	w.Header().Set("X-Request-ID", rid)
+	held.baseURL = backend.BaseURL
 	held.start(metricsCtx, t0)
 	// Record gauges
 	s.metrics.RequestBodyBytesBuffered.Record(metricsCtx, float64(s.bufferedBytes.Load()))
@@ -1495,7 +1496,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		Transport:      s.transport,
 		Director:       director(targetURL, backend, held.login, newBody, opts.pathOverride, routeHeaders(res)),
 		ModifyResponse: s.modifyResponse(rid, backendID, virtualModel, realModel, r.URL.Path, backend.Type, backend.TimeoutSeconds, isStreaming, t0, metricsCtx, x, capCtx, lbGroup, lbAffKey, st, held, loopRoute), //nolint:bodyclose // ReverseProxy owns the response body; ModifyResponse wraps or reads-and-restores it, and the framework closes it client-side.
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
 			// A connection error or a cap hit counts against the backend and
 			// moves the pin; a request the proxy cut off, a timeout (backend
 			// busy, not dead) or the proxy's own fault counts neither way.
@@ -1506,15 +1507,13 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 			if bal != nil && outcome == outcomeFailure {
 				bal.InvalidatePin(lbGroup, lbAffKey)
 			}
-			err = held.login.redactErr(err) // classified above
-			// r.URL has been rewritten by the director to the final upstream
-			// scheme/host/path; logger.SafeURL drops the caller's query string.
+			err = held.login.redactErr(logger.RequestErr(backend.BaseURL, err)) // classified above
 			rlog.Request("[%s] %s %s model=%s backend=%s url=%s status=502 dur=%.3fs end=%s ERROR: %v",
-				rid, r.Method, r.URL.Path, logVirtual, backendID, logger.SafeURL(r.URL), elapsed, end, logger.SafeErr(err))
+				rid, r.Method, r.URL.Path, logVirtual, backendID, logger.SafeRequestURL(backend.BaseURL, sent.URL), elapsed, end, logger.SafeErr(err))
 			log.Printf("[proxy] upstream error backend=%s: %v", backendID, logger.SafeErr(err))
 			rlog.BodyErr("["+rid+"] upstream error detail", err)
 			capCtx.finishError(t0, "upstream error: "+err.Error())
-			protocolError(w, protocol, "proxy_error", "upstream error: "+err.Error(), http.StatusBadGateway) // r is the outbound request
+			protocolError(w, protocol, "proxy_error", "upstream error: "+err.Error(), http.StatusBadGateway)
 		},
 	}
 
@@ -1563,6 +1562,7 @@ type heldRequest struct {
 	bal       *balancer.Balancer
 	login     callerLogin // sent to the backend; "" unless it has forward_caller_authorization
 	backendID string
+	baseURL   string // the backend's
 	model     string // the label in metrics
 	bytes     int64
 	ctx       context.Context // for metrics; set by start
@@ -1756,15 +1756,14 @@ func (c *captureCtx) finishError(t0 time.Time, msg string) {
 	c.write(t0, capture.ResponseSnapshot{Error: msg})
 }
 
-// upstreamURL is the URL sent to the backend, as rewritten by the director,
-// for the L1 request line: scheme, host and resolved path, so a misconfigured
-// base_url / endpoint composition is visible, but never the caller's query
-// string or user info (logger.SafeURL).
-func upstreamURL(resp *http.Response) string {
-	if resp == nil || resp.Request == nil {
+// upstreamURL is the URL sent to the backend, for the L1 request line: scheme,
+// host and resolved path, so a misconfigured base_url / endpoint composition is
+// visible, but nothing that can be of a login and not the caller's query string.
+func (h *heldRequest) upstreamURL(resp *http.Response) string {
+	if resp.Request == nil { // an embedder's transport may leave it out
 		return ""
 	}
-	return logger.SafeURL(resp.Request.URL)
+	return logger.SafeRequestURL(h.baseURL, resp.Request.URL)
 }
 
 func timing(t0 time.Time) capture.TimingSnapshot {
@@ -2289,7 +2288,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					// end= is the stream's end reason (a fixed set of words):
 					// a 200 stream that counted against the backend says so.
 					rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs stream=%v end=%s",
-						rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, !parser.isObject, endReason)
+						rid, path, logVirtual, logReal, backendID, held.upstreamURL(resp), statusStr, elapsed, !parser.isObject, endReason)
 					if parser.isObject {
 						logged := parser.object
 						if capCtx != nil || rlog.level() >= logger.LevelContent {
@@ -2326,7 +2325,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 					tooLarge(capErr, false)
 				}
 				if capCtx != nil {
-					capCtx.finishError(t0, fmt.Sprintf("read upstream body: %v", err))
+					capCtx.finishError(t0, "read upstream body: "+logger.RequestErr(held.baseURL, err).Error())
 				}
 				return err
 			}
@@ -2372,7 +2371,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 				}
 			}
 			rlog.Request("[%s] POST %s model=%s→%s backend=%s url=%s status=%s dur=%.3fs end=%s",
-				rid, path, logVirtual, logReal, backendID, upstreamURL(resp), statusStr, elapsed, endReason)
+				rid, path, logVirtual, logReal, backendID, held.upstreamURL(resp), statusStr, elapsed, endReason)
 
 			// Redacted before it is cut to size, so no part of a login is left.
 			logged := data

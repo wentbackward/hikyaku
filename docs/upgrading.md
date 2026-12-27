@@ -35,10 +35,20 @@ and a route with a `*` in a `virtual_model` or an `alias`, such as `"qwen*"` wit
 - **The path of a probe must be a path.** Concerns `health_check.path`,
   `metrics_scrape.path` and `monitoring.alive.probes[].path` of a group. One that does
   not parse, such as `@other-host:9100/x`, or that names a host, such as
-  `http://other-host/health`, is refused at start and at reload. The first kind was put
-  behind `base_url` as text, so the probe, with the user and password in `base_url`,
-  could go to another host. Paths such as `/health`, `models` and `/metrics?format=text`
-  work as before.
+  `http://other-host:9100/metrics`, is now refused: the proxy does not start, and a
+  reload keeps the old configuration.
+  - A full address worked before: the probe went to that host, without the login in
+    `base_url`. Nothing replaces this. Serve the health or metrics path at the host and
+    port of `base_url`, for example through a reverse proxy there, or turn that check
+    off.
+  - A path that does not parse was put behind `base_url` as text, so the probe, with the
+    user and password in `base_url`, could go to another host.
+  - Paths such as `/health`, `models` and `/metrics?format=text` work as before.
+- **A login in a `base_url` is in no answer and no log line**
+  ([what the log has](logging.md#what-each-level-may-contain)). `/api/tags` answered
+  with the user name, or a token without a password, when the backend was down. An
+  address with an `@` behind its host is now logged as its length only. Escape a `/`,
+  `?` or `#` in a password as `%2F`, `%3F` or `%23`.
 - **Every request line in the log has `end=`**, not only those of streams.
 
 ## After v0.5.14

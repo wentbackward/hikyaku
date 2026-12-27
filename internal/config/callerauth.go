@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
 // validateCallerAuthorization refuses every combination in which
@@ -31,7 +33,7 @@ func validateCallerAuthorization(cfg *Config) error {
 		}
 		if !protectsLogin(b.BaseURL) {
 			return errorf("backend %q: forward_caller_authorization requires an https:// base_url "+
-				"(http:// only for a loopback address), got %q", id, b.BaseURL)
+				"(http:// only for a loopback address), got %q", id, logger.SafeURLString(b.BaseURL))
 		}
 		if name := b.Headers.credentialRule(); name != "" {
 			return errorf("backend %q: forward_caller_authorization cannot be combined with a headers rule "+

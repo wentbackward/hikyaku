@@ -243,6 +243,7 @@ func probeBackends(cfg *config.Config, rt http.RoundTripper) {
 
 		resp, err := client.Do(req)
 		if err != nil {
+			err = logger.RequestErr(b.BaseURL, err)
 			log.Printf("[probe] backend %-12s UNREACHABLE: %s", b.ID, logger.SafeErr(err))
 			logger.BodyErr("[probe] backend "+b.ID+" UNREACHABLE, detail", err)
 			logVirtualModels(byBackend[b.ID])

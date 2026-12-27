@@ -5,12 +5,14 @@ import (
 	"compress/gzip"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/wentbackward/hikyaku/internal/config"
+	"github.com/wentbackward/hikyaku/internal/logger"
 )
 
 // probeModels runs probeBackends against one backend whose /models answer
@@ -86,5 +88,39 @@ func TestProbeBackends_ForwardCallerAuthorizationSendsNoCredential(t *testing.T)
 	}
 	if !strings.Contains(out.String(), "HTTP 401") {
 		t.Errorf("the probe logged:\n%s", out.String())
+	}
+}
+
+type noHost struct{}
+
+func (noHost) RoundTrip(req *http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: req.URL.Hostname(), IsNotFound: true}}
+}
+
+// The startup probe of a backend that is down logs no part of the login in its
+// base_url, at any level.
+func TestProbeBackends_LogsNoLoginOfABaseURL(t *testing.T) {
+	for _, login := range []string{
+		"SECRETUSER:SECRETPASS", "SECRETTOKEN", "SECRET/SECRETREST", "SECRET?SECRETREST", "SECRETUSER:SECRETPASS/SECRETREST",
+	} {
+		for _, level := range []string{"0", "3"} {
+			t.Run(login+" "+level, func(t *testing.T) {
+				t.Cleanup(logger.Reload)
+				t.Setenv("LOG_LEVEL", level)
+				logger.Reload()
+				cfg, err := config.Parse(fmt.Appendf(nil, "backends:\n  - {id: be, type: openai, base_url: %q}\n", "http://"+login+"@h.example/v1/"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out bytes.Buffer
+				prev := log.Writer()
+				log.SetOutput(&out)
+				defer log.SetOutput(prev)
+				probeBackends(cfg, noHost{})
+				if got := out.String(); strings.Contains(got, "SECRET") || !strings.Contains(got, "backend be ") {
+					t.Errorf("the probe logged:\n%s", got)
+				}
+			})
+		}
 	}
 }
