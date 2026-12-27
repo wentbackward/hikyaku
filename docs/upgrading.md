@@ -1,37 +1,20 @@
 # Upgrading
 
 What changes for a configuration that already loads. Every old configuration still
-loads, with two exceptions: the path of a probe that is not a path (*After v0.5.15*),
-and a route with a `*` in a `virtual_model` or an `alias`, such as `"qwen*"` with a
-`real_model` (*After v0.5.14*).
+loads, with two exceptions, both in *After v0.5.14*: a route with a `*` in a
+`virtual_model` or an `alias`, such as `"qwen*"` with a `real_model`, and the path of
+a probe that is not a path.
 
-## After v0.5.15
+## After v0.5.14
 
-- **An answer is read on after its caller left**
-  ([how](configuration.md#when-a-caller-leaves)): for up to 2 seconds if it is a
-  stream, and up to 300 if not. The request to the backend was closed at once, so the
-  provider's usage, which comes last, was lost. A backend therefore works a little
-  longer on answers that nobody waits for, in slots of its `max_concurrency`. For the
-  old behaviour, on a GPU of your own for example, set
-  `finish_abandoned_seconds: 0` and `finish_abandoned_stream_seconds: 0` on the
-  backend.
-- **There is a usage event for every request that was sent to a backend.** Concerns
-  embedders. There was none when the caller left before the answer or while an answer
-  in one piece was read, nor when the backend broke off or its answer could not be
-  read. The new end reasons are `client_gone_before_answer`, `upstream_timeout` and
-  `undecodable`; the last two were `upstream_error`. `Status` is 0 when no response
-  header came.
-- **What the provider did not report is estimated**, in new fields of the usage event
-  ([which](metrics.md#usage-of-an-answer-that-is-not-read-to-its-end)). The token
-  counts there were, and the metrics, are still the provider's own.
-- **Embedders: call `Server.EndAbandoned` on shutdown**, for example with
-  `http.Server.RegisterOnShutdown`. Otherwise a shutdown waits for answers that are
-  read on. A deadline of the request's context, or a cause given to
-  `context.WithCancelCause`, still ends a request at once. A plain cancel cannot be
-  told from a caller who left.
-- **Callers who leave no longer make a backend look slow.** Each counted as a timeout
-  for `least_loaded` and `sticky_least_loaded`, so a backend with impatient callers was
-  chosen less often. The same goes for faults of the proxy itself.
+First what may need a change in your configuration or your tools, then what works
+now and did not before.
+
+- **A `*` in a model name now stands for a family of models**
+  ([how](configuration.md#families-of-models)). It was a character like others.
+  Concerns routes with a `*` in a `virtual_model` or an `alias`: it is refused
+  anywhere but at the end of a `virtual_model`, and there with a `real_model`, an
+  `alias` or an `auto_route`. Rename such a route, or make it a family.
 - **The path of a probe must be a path.** Concerns `health_check.path`,
   `metrics_scrape.path` and `monitoring.alive.probes[].path` of a group. One that does
   not parse, such as `@other-host:9100/x`, or that names a host, such as
@@ -44,24 +27,6 @@ and a route with a `*` in a `virtual_model` or an `alias`, such as `"qwen*"` wit
   - A path that does not parse was put behind `base_url` as text, so the probe, with the
     user and password in `base_url`, could go to another host.
   - Paths such as `/health`, `models` and `/metrics?format=text` work as before.
-- **A login in a `base_url` is in no answer and no log line**
-  ([what the log has](logging.md#what-each-level-may-contain)). `/api/tags` answered
-  with the user name, or a token without a password, when the backend was down. An
-  address with an `@` behind its host, or without its `https://`, is now logged as its
-  length only. Escape a `/`,
-  `?` or `#` in a password as `%2F`, `%3F` or `%23`.
-- **Every request line in the log has `end=`**, not only those of streams.
-
-## After v0.5.14
-
-First what may need a change in your configuration or your tools, then what works
-now and did not before.
-
-- **A `*` in a model name now stands for a family of models**
-  ([how](configuration.md#families-of-models)). It was a character like others.
-  Concerns routes with a `*` in a `virtual_model` or an `alias`: it is refused
-  anywhere but at the end of a `virtual_model`, and there with a `real_model`, an
-  `alias` or an `auto_route`. Rename such a route, or make it a family.
 - **Sessions of coding clients spread over a group.** Concerns groups without an
   `affinity.key`, and those with `key: first_user_message` and no
   `max_content_bytes` (or 0). Sessions were told apart by the first 2048 bytes of
@@ -75,6 +40,14 @@ now and did not before.
     between turns now changes the backend too.
   - To keep the old behaviour, set
     `affinity: {key: first_user_message, max_content_bytes: 2048}`.
+- **An answer is read on after its caller left**
+  ([how](configuration.md#when-a-caller-leaves)): for up to 2 seconds if it is a
+  stream, and up to 300 if not. The request to the backend was closed at once, so the
+  provider's usage, which comes last, was lost. A backend therefore works a little
+  longer on answers that nobody waits for, in slots of its `max_concurrency`. For the
+  old behaviour, on a GPU of your own for example, set
+  `finish_abandoned_seconds: 0` and `finish_abandoned_stream_seconds: 0` on the
+  backend.
 - **The metric label `model` is `(unrouted)` for a request without a route.** Concerns
   dashboards and alerts, if `passthrough_unrouted` is on. The label was the name the
   caller sent, so one caller could create any number of time series. For the figures
@@ -91,6 +64,13 @@ now and did not before.
   them; of the others the log has the number or the length, and so it does of an
   object in a parameter ([details](logging.md#what-each-level-may-contain)). To see a
   header of your own by name, use it in a `headers` rule.
+- **A login in a `base_url` is in no answer and no log line**
+  ([what the log has](logging.md#what-each-level-may-contain)). `/api/tags` answered
+  with the user name, or a token without a password, when the backend was down. An
+  address with an `@` behind its host, or without its `https://`, is now logged as its
+  length only. Escape a `/`,
+  `?` or `#` in a password as `%2F`, `%3F` or `%23`.
+- **Every request line in the log has `end=`**, not only those of streams.
 - **A `stream` that is not `true`, `false` or `null` gets a 400.** Concerns clients
   that send `"true"` or `1`: a tolerant backend streamed for them without having been
   asked for its token counts. `null` counts as not given, so the route's `defaults`
@@ -126,6 +106,23 @@ now and did not before.
   - For programs that embed the proxy: `UsageEvent.Streamed` says what the answer was,
     `Decision.Stream` what was asked for. The request journal's `streaming` is still
     what was asked for.
+- **What the provider did not report is estimated**, in new fields of the usage event
+  ([which](metrics.md#usage-of-an-answer-that-is-not-read-to-its-end)). The token
+  counts there were, and the metrics, are still the provider's own.
+- **There is a usage event for every request that was sent to a backend.** Concerns
+  embedders. There was none when the caller left before the answer or while an answer
+  in one piece was read, nor when the backend broke off or its answer could not be
+  read. The new end reasons are `client_gone_before_answer`, `upstream_timeout` and
+  `undecodable`; the last two were `upstream_error`. `Status` is 0 when no response
+  header came.
+- **Embedders: call `Server.EndAbandoned` on shutdown**, for example with
+  `http.Server.RegisterOnShutdown`. Otherwise a shutdown waits for answers that are
+  read on. A deadline of the request's context, or a cause given to
+  `context.WithCancelCause`, still ends a request at once. A plain cancel cannot be
+  told from a caller who left.
+- **Callers who leave no longer make a backend look slow.** Each counted as a timeout
+  for `least_loaded` and `sticky_least_loaded`, so a backend with impatient callers was
+  chosen less often. The same goes for faults of the proxy itself.
 - **`stream` in a route's `defaults`, `clamp` or `inject` works fully.** The backend
   got it, but tokens were not counted and stream loop detection did not run. For
   Ollama it had no effect. Now such a route turns streaming on or off, and the caller
