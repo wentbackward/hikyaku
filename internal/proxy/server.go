@@ -1439,7 +1439,7 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	// ── Build & execute reverse proxy ──────────────────────────────────────
 	targetURL, err := url.Parse(backend.BaseURL)
 	if err != nil {
-		refuse(w, r, fmt.Sprintf("invalid backend URL: %s", backend.BaseURL), http.StatusInternalServerError)
+		refuse(w, r, invalidBackendURL(backend.ID), http.StatusInternalServerError)
 		return
 	}
 
@@ -3060,6 +3060,12 @@ func protocolError(w http.ResponseWriter, protocol, openAIType, msg string, code
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// invalidBackendURL is what a caller is told when a base_url is no address. The
+// address itself can hold a login.
+func invalidBackendURL(id string) string {
+	return fmt.Sprintf("the base_url of backend %q is not an address", id)
 }
 
 // refuse answers r with an error of the proxy's own, in the form of the

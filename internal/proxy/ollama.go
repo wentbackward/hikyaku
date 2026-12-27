@@ -93,13 +93,13 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 
 	base, err := url.Parse(backend.BaseURL)
 	if err != nil {
-		refuse(w, r, "invalid backend URL: "+err.Error(), http.StatusInternalServerError)
+		refuse(w, r, invalidBackendURL(backend.ID), http.StatusInternalServerError)
 		return
 	}
 	upURL := base.ResolveReference(&url.URL{Path: "api/tags"}).String()
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upURL, http.NoBody)
 	if err != nil {
-		refuse(w, r, "failed to build upstream request: "+err.Error(), http.StatusInternalServerError)
+		refuse(w, r, invalidBackendURL(backend.ID), http.StatusInternalServerError)
 		return
 	}
 	backend.SetCredential(req.Header)

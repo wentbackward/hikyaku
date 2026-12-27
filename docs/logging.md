@@ -59,7 +59,7 @@ Levels 0, 1 and 2 never contain request or response **content** or other caller-
 - **The client (levels 0 and 2):** the first token of `User-Agent` when it is a known client, such as `curl/8.5.0`, with the rest as its length. Otherwise only the length.
 - **Caller network address:** the remote address on level-0 unknown-model lines.
 - **Errors**, rendered by allowlist from their structure, never from their text. Only these parts are printed:
-  - URL errors: the operation and the URL as scheme, host and path.
+  - URL errors: the operation and the URL as scheme, host and path. A URL with an `@` behind its host is shown as its length only, in every log line: a password with a `/`, `?` or `#` that is not escaped (`https://user:pass/word@host`) reads as a path.
   - Network errors: the operation, network and addresses.
   - DNS errors: the name and whether it was not found or timed out.
   - TLS and x509 errors: a fixed description of their kind.

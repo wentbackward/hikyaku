@@ -172,6 +172,12 @@ func TestSafeURL(t *testing.T) {
 	if got := SafeURLString("http://h/%zz"); got != "<unparsable url len=12>" {
 		t.Errorf("SafeURLString(unparsable) = %q", got)
 	}
+	// A password with a character that ends the host.
+	for _, address := range []string{"https://bob:12/pw@h", "https://bob:12?pw@h", "https://bob:12#pw@h", "https://bob/pw@h"} {
+		if got, want := SafeURLString(address), fmt.Sprintf("<url with an @ behind its host, len=%d>", len(address)); got != want {
+			t.Errorf("SafeURLString(%s) = %q, want %q", address, got, want)
+		}
+	}
 }
 
 func TestSafeToken(t *testing.T) {

@@ -40,7 +40,7 @@ type SafeError interface {
 // renders the first error of a known type from its safe fields only:
 //
 //   - a SafeError: its SafeError();
-//   - *url.Error: the operation, the URL as SafeURL renders it, and its cause;
+//   - *url.Error: the operation, the URL as SafeURLString renders it, and its cause;
 //   - *net.OpError: the operation, network, addresses and cause;
 //   - *os.SyscallError: the system call and cause;
 //   - *net.DNSError: the name looked up and whether it was not found or
@@ -259,11 +259,16 @@ func SafeURL(u *url.URL) string {
 }
 
 // SafeURLString is SafeURL for a URL in string form; one that does not parse
-// is rendered as its length.
+// is rendered as its length. So is one with an @ behind its host: a password with
+// a "/", "?" or "#" that is not escaped (https://user:pass/word@host) reads as a
+// path, and nothing tells it from one.
 func SafeURLString(s string) string {
 	u, err := url.Parse(s)
 	if err != nil {
 		return fmt.Sprintf("<unparsable url len=%d>", len(s))
+	}
+	if strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
+		return fmt.Sprintf("<url with an @ behind its host, len=%d>", len(s))
 	}
 	return SafeURL(u)
 }

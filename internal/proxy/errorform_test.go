@@ -77,6 +77,23 @@ routes: [{virtual_model: m, backend: be}]
 	}
 }
 
+// A base_url can hold a login, and a caller has no use for the address.
+func TestErrors_DoNotQuoteABaseURL(t *testing.T) {
+	const body = `{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}`
+	s := newLoginServer(t, `
+server: {allow_plaintext: true}
+backends: [{id: be, type: ollama, base_url: "http://user:SECRET%zz@127.0.0.1:1"}]
+routes: [{virtual_model: m, backend: be}]
+`)
+	tags := httptest.NewRecorder()
+	s.handleOllamaTags(tags, httptest.NewRequest(http.MethodGet, "/api/tags", http.NoBody))
+	for name, rec := range map[string]*httptest.ResponseRecorder{"chat": serveLogin(s, "/api/chat", body, nil), "tags": tags} {
+		if got := rec.Body.String(); rec.Code != http.StatusInternalServerError || strings.Contains(got, "SECRET") || !strings.Contains(got, "base_url") {
+			t.Errorf("%s: %d %s", name, rec.Code, got)
+		}
+	}
+}
+
 func requireErrorForm(t *testing.T, rec *httptest.ResponseRecorder, form, anthropicType string) {
 	t.Helper()
 	var got map[string]any
