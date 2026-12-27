@@ -110,8 +110,9 @@ with a 502, never passed on uncounted (see
 
 An embedder registered with `WithUsageObserver` receives exactly one `UsageEvent`
 for each request that was sent to a backend, however it ended. A request that
-reached none causes no event: it was refused, no connection could be made, or its
-caller left while it waited for a slot of `max_concurrency`.
+reached none causes no event: it was refused, it got no connection, or its caller
+left while it waited for a slot of `max_concurrency`. With a connection it counts as
+sent, however much of it the backend read.
 
 `EndReason` says why the caller does not have the whole answer. `Status`, the
 backend's, is 200 for every stream however it ended, and 0 if there was no response
@@ -148,15 +149,35 @@ nothing twice.
 
 | | Estimate |
 |---|---|
-| Input | 1 token for 3 bytes of the text in the request, tools and names of fields included, and 1600 for each image |
-| Output of a stream | 1 token for 3 bytes of the text, reasoning and tool calls that came |
+| Input | From the text in the request, tools and names of fields included, and 1600 for each image |
+| Output of a stream | From the text, reasoning and tool calls that came |
 | Output of an answer in one piece that the proxy gave up | `max_tokens` of the request (or `max_completion_tokens`, `num_predict`) for each of its `n` answers; it may have been that long |
-| Output of one that broke off | 1 token for 3 bytes that came, at most `max_tokens` |
+| Output of one that broke off | From what came, at most `max_tokens` |
 
-The proxy only counts bytes for this and keeps no text. The estimate is rough. Against
-two public tokenizers it was about half too high for English prose, a third to twice
-as high for Russian, 20 % high to 20 % low for Chinese and Japanese, 20 % low for JSON,
-and 35 to 40 % low for long numbers and random characters. Cached input cannot be told from other input.
+The proxy only counts bytes for this and keeps no text. A letter counts as a quarter
+of a token, and so does each byte of a character that is not ASCII. A digit or a
+punctuation mark counts as three quarters, and white space as nothing. Against two
+public tokenizers (`cl100k_base` and `o200k_base`), on ordinary text of 3 to 40 kB, the
+estimate was
+
+| Text | Estimate |
+|---|---|
+| English: help pages, a licence, documentation in Markdown | 3 to 10 % high |
+| Go and Python code | 3 % low to 4 % high |
+| German, French, Spanish | 10 % low to 11 % high |
+| Chinese, Japanese, Korean | 30 % low to 10 % high |
+| Polish | 19 to 30 % low |
+| Russian | 11 to 81 % high |
+| JSON | 21 % low with indents, up to 52 % high without |
+| Log lines, numbers, hexadecimal | up to 23 % high |
+| Base64 | half |
+
+Other models have other tokenizers, and some make more tokens of the same text.
+Cached input cannot be told from other input.
+
+A caller sets `max_tokens`, and the estimate of an answer that was given up takes it as
+it is, however large. An embedder that charges estimates to a budget that callers share
+should bound it, for example by what the model can write.
 
 `EstimateIsLowerBound` says that the true figure is probably higher:
 

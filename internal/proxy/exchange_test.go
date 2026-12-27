@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/wentbackward/hikyaku/internal/config"
@@ -580,6 +582,158 @@ func TestExchange_ErrorAnswersAreNotEstimated(t *testing.T) {
 	}
 }
 
+// Embeddings have no output, so none is estimated, and the estimate is not a
+// lower bound for the lack of it.
+func TestExchange_EmbeddingsHaveNoOutputToEstimate(t *testing.T) {
+	lane := encodingLanes[0]
+	lane.path = "/v1/embeddings"
+	lane.payload = `{"object":"list","data":[],"usage":{"prompt_tokens":11,"total_tokens":11}}`
+	for _, answers := range []bool{false, true} {
+		asked := make(chan struct{}, 1)
+		p := newExchangeProxy(t, lane, &scriptedTransport{func(r *http.Request) (*http.Response, error) {
+			asked <- struct{}{}
+			<-r.Context().Done()
+			if answers { // all the same, with its usage
+				return laneAnswer(lane, strings.NewReader(lane.payload)), nil
+			}
+			return nil, r.Context().Err()
+		}}, "finish_abandoned_seconds: 0")
+		c := p.call(t, t.Context(), lane, map[string]any{"input": "some text to embed"})
+		receive(t, asked, "the backend")
+		c.leave()
+		c.wait(t)
+		ev := p.only(t)
+		if want := map[bool]UsageSource{false: UsageEstimated, true: UsageReported}[answers]; ev.UsageSource != want || (ev.EstimatedPromptTokens >= 5) == answers || ev.EstimatedCompletionTokens != 0 || ev.EstimateIsLowerBound {
+			t.Errorf("answers %v: %s, input %d, output %d, lower bound %v; want %s and no output", answers, ev.UsageSource, ev.EstimatedPromptTokens, ev.EstimatedCompletionTokens, ev.EstimateIsLowerBound, want)
+		}
+	}
+}
+
+// failingWriter fails every write after the first left bytes.
+type failingWriter struct {
+	http.ResponseWriter
+	left int
+}
+
+func (w *failingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.left -= len(p); w.left < 0 {
+		return 0, errors.New("no more")
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// A caller whom the proxy takes for gone can still be reading. It must see that
+// its answer was cut, not an answer that ends like a whole one. The usage is
+// counted all the same.
+func TestExchange_ACutAnswerDoesNotLookWhole(t *testing.T) {
+	lane := encodingLanes[1]
+	for name, leave := range map[string]func(conn *net.TCPConn, end func()){
+		"the caller closed its side":   func(conn *net.TCPConn, _ func()) { _ = conn.CloseWrite() },
+		"an embedder ends the request": func(_ *net.TCPConn, end func()) { end() },
+		"a write fails":                nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newWaitingBackend(lane, inside)
+			// Byte by byte, so that the usage comes after the first write that fails.
+			slow := &scriptedTransport{func(r *http.Request) (*http.Response, error) {
+				resp, err := b.RoundTrip(r)
+				if err == nil {
+					resp.Body = io.NopCloser(iotest.OneByteReader(resp.Body))
+				}
+				return resp, err
+			}}
+			p := newExchangeProxy(t, lane, slow, "finish_abandoned_stream_seconds: 30")
+			end := make(chan context.CancelFunc, 1)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				end <- cancel
+				if leave == nil {
+					w = &failingWriter{w, len(firstEvent(lane))}
+				}
+				p.mux.ServeHTTP(w, r.WithContext(ctx))
+			}))
+			t.Cleanup(front.Close)
+			conn, err := net.Dial("tcp", front.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+			req, _ := http.NewRequest(http.MethodPost, front.URL+lane.path, bytes.NewReader(encodingRequestBody(lane)))
+			if err := req.Write(conn); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if _, err := io.ReadFull(resp.Body, make([]byte, len(firstEvent(lane)))); err != nil {
+				t.Fatal(err)
+			}
+			goOn := receive(t, b.waiting, "the backend")
+			if leave != nil {
+				leave(conn.(*net.TCPConn), receive(t, end, "the request"))
+				waitFor(t, "the caller to count as gone", func() bool { return p.readOn() == 1 })
+			}
+			close(goOn)
+			if rest, err := io.ReadAll(resp.Body); err == nil {
+				t.Errorf("the answer ended like a whole one, after %q", rest)
+			}
+			if ev := receive(t, p.events, "the event"); ev.EndReason != EndClientDisconnect || ev.UsageSource != UsageReported || ev.CompletionTokens != 7 {
+				t.Errorf("end %q, %s, output %d; want 7 reported", ev.EndReason, ev.UsageSource, ev.CompletionTokens)
+			}
+		})
+	}
+}
+
+// Whether a request was sent is known from its connection when there is no
+// answer: over a real one, each of these is reported once.
+func TestExchange_SentWithoutAnAnswerIsReported(t *testing.T) {
+	lane := encodingLanes[1]
+	for name, want := range map[string]EndReason{"the caller leaves": EndClientGoneBeforeAnswer, "the backend closes": EndUpstreamError} {
+		t.Run(name, func(t *testing.T) {
+			arrived := make(chan struct{}, 10)
+			tr := realBackend(t, func(_ http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				arrived <- struct{}{}
+				if want == EndUpstreamError {
+					panic(http.ErrAbortHandler)
+				}
+				<-r.Context().Done()
+			})
+			p := newExchangeProxy(t, lane, tr, "finish_abandoned_seconds: 0, finish_abandoned_stream_seconds: 0")
+			c := p.call(t, t.Context(), lane, nil)
+			receive(t, arrived, "the request")
+			if want == EndClientGoneBeforeAnswer {
+				c.leave()
+			}
+			c.wait(t)
+			if ev := p.only(t); ev.EndReason != want || ev.Status != 0 || ev.UsageSource != UsageEstimated || ev.EstimatedPromptTokens == 0 {
+				t.Errorf("end %q, status %d, %s", ev.EndReason, ev.Status, ev.UsageSource)
+			}
+		})
+	}
+}
+
+// realBackend starts a TLS server and returns a transport that leads every
+// request to it.
+func realBackend(t *testing.T, h http.HandlerFunc) *http.Transport {
+	t.Helper()
+	up := httptest.NewTLSServer(h)
+	t.Cleanup(up.Close)
+	tr := up.Client().Transport.(*http.Transport).Clone()
+	t.Cleanup(tr.CloseIdleConnections)
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", up.Listener.Addr().String())
+	}
+	tr.TLSClientConfig.ServerName = "example.com"
+	return tr
+}
+
 // A request that reached no backend costs nothing, so there is no event.
 func TestExchange_NothingSentIsNotReported(t *testing.T) {
 	lane := encodingLanes[0]
@@ -711,7 +865,7 @@ func TestExchange_OverRealConnections(t *testing.T) {
 	for _, readOn := range []bool{false, true} {
 		first := make(chan struct{})
 		gone := make(chan struct{})
-		up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tr := realBackend(t, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			w.Header().Set("Content-Type", lane.contentType)
 			_, _ = io.WriteString(w, firstEvent(lane))
@@ -723,13 +877,7 @@ func TestExchange_OverRealConnections(t *testing.T) {
 			}
 			<-r.Context().Done()
 			close(gone)
-		}))
-		t.Cleanup(up.Close)
-		tr := up.Client().Transport.(*http.Transport).Clone()
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", up.Listener.Addr().String())
-		}
-		tr.TLSClientConfig.ServerName = "example.com"
+		})
 		settings := "finish_abandoned_stream_seconds: 0"
 		if readOn {
 			settings = "finish_abandoned_stream_seconds: 30"
@@ -765,7 +913,7 @@ func TestExchange_OverRealConnections(t *testing.T) {
 // The estimate counts the text a model reads, whatever field it is in, and no
 // encoded files.
 func TestEstimateRequest(t *testing.T) {
-	text := strings.Repeat("word ", 600) // 3000 bytes
+	text := strings.Repeat("word ", 1000)
 	file := strings.Repeat("QUJD", 50000)
 	for _, tc := range []struct {
 		name     string
@@ -783,6 +931,8 @@ func TestEstimateRequest(t *testing.T) {
 		{"prompt given as tokens", `{"input":[1,2,3,4,5,6,7,8,9,10]}`, 10, 15, false},
 		{"image, OpenAI", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + file + `"}}]}]}`, 1600, 1640, false},
 		{"image, Anthropic", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + file + `"}}]}]}`, 1600, 1640, false},
+		{"digits and punctuation", `{"prompt":"` + strings.Repeat("12, ", 400) + `"}`, 900, 910, false},
+		{"letters that are not ASCII", `{"prompt":"` + strings.Repeat("слово ", 400) + `"}`, 1000, 1010, false},
 		{"images, Ollama", `{"messages":[{"role":"user","content":"","images":["` + file + `","` + file + `"]}]}`, 3200, 3220, false},
 		{"document", `{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","data":"` + file + `"}}]}]}`, 1, 50, true},
 	} {
@@ -831,22 +981,22 @@ func TestEstimateRequest_OutputAndReasoning(t *testing.T) {
 func TestStreamedOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name, backendType, line string
-		bytes                   int64
+		quarters                quarters
 		reasoned                bool
 	}{
 		{"text", "openai", `data: {"choices":[{"delta":{"role":"assistant","content":"four"}}]}`, 4, false},
 		{"every choice", "openai", `data: {"choices":[{"delta":{"content":"four"}},{"index":1,"delta":{"content":"four"}}]}`, 8, false},
 		{"completions", "openai", `data: {"choices":[{"text":"four"}]}`, 4, false},
-		{"tool call", "openai", `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"a\":1}"}}]}}]}`, 11, false},
+		{"tool call", "openai", `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"a\":1}"}}]}}]}`, 23, false},
 		{"reasoning under three names", "openai", `data: {"choices":[{"delta":{"reasoning":"four","reasoning_content":"four","reasoning_details":[{"type":"reasoning.text","text":"four"}]}}]}`, 4, true},
 		{"encrypted reasoning", "openai", `data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":"QUJDRA=="}]}}]}`, 0, true},
 		{"text", "anthropic", `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"four"}}`, 4, false},
-		{"tool call", "anthropic", `data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"a\""}}`, 4, false},
+		{"tool call", "anthropic", `data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"a\""}}`, 10, false},
 		{"thinking", "anthropic", `data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"four"}}`, 4, true},
 		{"hidden thinking", "anthropic", `data: {"type":"content_block_start","content_block":{"type":"redacted_thinking","data":"QUJD"}}`, 0, true},
 		{"chat", "ollama", `{"message":{"content":"four","thinking":"four"}}`, 8, true},
 		{"generate", "ollama", `{"response":"four"}`, 4, false},
-		{"tool call", "ollama", `{"message":{"content":"","tool_calls":[1]}}`, 3, false},
+		{"tool call", "ollama", `{"message":{"content":"","tool_calls":[1]}}`, 9, false},
 	} {
 		var p streamParser = makeParser(t, tc.backendType)
 		if tc.backendType == "ollama" {
@@ -854,8 +1004,8 @@ func TestStreamedOutput(t *testing.T) {
 			p = newOllamaParser("b", "m", time.Now(), sse.metrics, t.Context())
 		}
 		p.feed([]byte(tc.line + "\n"))
-		if got := p.output(); got.bytes != tc.bytes || got.reasoned != tc.reasoned {
-			t.Errorf("%s, %s: %+v, want %d bytes, reasoned %v", tc.backendType, tc.name, got, tc.bytes, tc.reasoned)
+		if got := p.output(); got.text != tc.quarters || got.reasoned != tc.reasoned {
+			t.Errorf("%s, %s: %+v, want %d quarters, reasoned %v", tc.backendType, tc.name, got, tc.quarters, tc.reasoned)
 		}
 	}
 }

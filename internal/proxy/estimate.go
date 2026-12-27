@@ -6,15 +6,38 @@ import "strings"
 // providers report it last. What it probably cost is then estimated, from counts
 // of bytes taken as the request and the answer pass. No text is kept for it.
 //
-// The estimate is rough: about half too high for English prose, and up to 40 % too
-// low for long numbers and random characters (docs/metrics.md).
-const (
-	bytesPerToken  = 3
-	tokensPerImage = 1600 // an image of any size: its bytes say nothing about its tokens
-)
+// Four letters are a token, white space is none, and digits and punctuation take
+// more tokens than their length says. That is within about 10 % for English and
+// for code, and further off for some other texts (docs/metrics.md).
+const tokensPerImage = 1600 // an image of any size: its bytes say nothing about its tokens
 
-// tokensIn is the estimate for n bytes of text, rounded up.
-func tokensIn(n int64) int64 { return (n + bytesPerToken - 1) / bytesPerToken }
+// quarters are quarters of a token.
+type quarters int64
+
+// quartersPer is what each byte adds to the estimate: 1 for a letter and for
+// every byte of a character that is not ASCII, 3 for a digit or punctuation.
+var quartersPer = func() (per [256]quarters) {
+	for i := range per {
+		switch c := byte(i); {
+		case c == ' ', c >= '\t' && c <= '\r':
+		case c >= 0x80, c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+			per[i] = 1
+		default:
+			per[i] = 3
+		}
+	}
+	return per
+}()
+
+func quartersIn[T ~string | ~[]byte](text T) (n quarters) {
+	for i := range len(text) {
+		n += quartersPer[text[i]]
+	}
+	return n
+}
+
+// tokens rounds up.
+func (n quarters) tokens() int64 { return int64(n+3) / 4 }
 
 // requestEstimate is what is known about a request's tokens without its usage.
 type requestEstimate struct {
@@ -32,7 +55,7 @@ func estimateRequest(body map[string]interface{}, noOutput bool) requestEstimate
 	var t requestText
 	t.add(body)
 	e := requestEstimate{
-		prompt: tokensIn(t.bytes) + t.images*tokensPerImage, partial: t.partial,
+		prompt: t.text.tokens() + t.images*tokensPerImage, partial: t.partial,
 		reasons: asksToReason(body), noOutput: noOutput,
 	}
 	limits := []interface{}{body["max_tokens"], body["max_completion_tokens"]}
@@ -79,18 +102,19 @@ func asksToReason(body map[string]interface{}) bool {
 // tool's schema is text to the model too, and each number of a prompt that is
 // given as tokens. Encoded files are left out.
 type requestText struct {
-	bytes, images int64
-	partial       bool
+	text    quarters
+	images  int64
+	partial bool
 }
 
 func (t *requestText) add(v interface{}) {
 	switch v := v.(type) {
 	case string:
 		if start := v[:min(len(v), 128)]; !strings.HasPrefix(start, "data:") || !strings.Contains(start, ";base64,") {
-			t.bytes += int64(len(v))
+			t.text += quartersIn(v)
 		}
 	case float64, int:
-		t.bytes += bytesPerToken
+		t.text += 4
 	case []interface{}:
 		for _, e := range v {
 			t.add(e)
@@ -109,7 +133,7 @@ func (t *requestText) add(v interface{}) {
 					continue
 				}
 			}
-			t.bytes += int64(len(k))
+			t.text += quartersIn(k)
 			if s, ok := e.(string); ok && holdsFile[k] && isEncoded(s) {
 				continue
 			}
@@ -136,8 +160,8 @@ func isEncoded(s string) bool {
 
 // streamedOutput is what a stream has shown of the model's output so far.
 type streamedOutput struct {
-	bytes    int64 // of text, reasoning and tool calls
-	reasoned bool  // the model reasoned, of which a stream need not show all
+	text     quarters // with reasoning and tool calls
+	reasoned bool     // the model reasoned, of which a stream need not show all
 }
 
 // addOpenAI counts one event of the OpenAI format, for all its choices.
@@ -145,9 +169,9 @@ func (o *streamedOutput) addOpenAI(evt map[string]interface{}) {
 	choices, _ := evt["choices"].([]interface{})
 	for _, c := range choices {
 		choice, _ := c.(map[string]interface{})
-		o.bytes += textIn(choice["text"]) // /v1/completions
+		o.text += textIn(choice["text"]) // /v1/completions
 		delta, _ := choice["delta"].(map[string]interface{})
-		var reasoning int64
+		var reasoning quarters
 		for k, v := range delta {
 			switch k {
 			case "role":
@@ -158,10 +182,10 @@ func (o *streamedOutput) addOpenAI(evt map[string]interface{}) {
 					o.reasoned = true
 				}
 			default:
-				o.bytes += textIn(v)
+				o.text += textIn(v)
 			}
 		}
-		o.bytes += reasoning
+		o.text += reasoning
 		o.reasoned = o.reasoned || reasoning > 0
 	}
 }
@@ -174,24 +198,24 @@ func (o *streamedOutput) addAnthropic(evt map[string]interface{}) {
 	case "thinking", "redacted_thinking":
 		o.reasoned = true
 	case "tool_use", "server_tool_use":
-		o.bytes += textIn(block["name"])
+		o.text += textIn(block["name"])
 	}
 	switch delta["type"] {
 	case "text_delta":
-		o.bytes += textIn(delta["text"])
+		o.text += textIn(delta["text"])
 	case "thinking_delta":
-		o.bytes += textIn(delta["thinking"])
+		o.text += textIn(delta["thinking"])
 		o.reasoned = true
 	case "input_json_delta":
-		o.bytes += textIn(delta["partial_json"])
+		o.text += textIn(delta["partial_json"])
 	}
 }
 
-// textIn is the length of the strings in v, without names and encoded data.
-func textIn(v interface{}) (n int64) {
+// textIn is the estimate for the strings in v, without names and encoded data.
+func textIn(v interface{}) (n quarters) {
 	switch v := v.(type) {
 	case string:
-		return int64(len(v))
+		return quartersIn(v)
 	case []interface{}:
 		for _, e := range v {
 			n += textIn(e)

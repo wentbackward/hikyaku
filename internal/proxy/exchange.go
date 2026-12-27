@@ -123,8 +123,8 @@ type exchange struct {
 	stopWatch func() bool
 
 	// For the request's own goroutine only:
-	missed   bool  // a part of the answer did not reach the caller
-	read     int64 // bytes read of an answer in one piece that broke off
+	missed   bool     // a part of the answer did not reach the caller
+	read     quarters // what was read of an answer in one piece that broke off
 	reported bool
 }
 
@@ -151,8 +151,9 @@ func (x *exchange) close() {
 	x.cancel(nil)
 }
 
-// sent reports whether anything was written to the backend, so that it may have
-// begun to work. A transport that does not report its connections gets the
+// sent reports whether the request had a connection to the backend, so that the
+// backend may have begun to work: how much of it was written is not known. A
+// transport that does not report its connections gets the
 // benefit of no doubt.
 func (x *exchange) sent() bool {
 	x.mu.Lock()
@@ -259,7 +260,7 @@ func (x *exchange) unreadOutput(end EndReason) (tokens int64, partial bool) {
 	case x.cut() || end == EndResponseTooLarge || end == EndUndecodable:
 		return most, most == 0
 	}
-	tokens = tokensIn(x.read)
+	tokens = x.read.tokens()
 	if most > 0 {
 		tokens = min(tokens, most)
 	}

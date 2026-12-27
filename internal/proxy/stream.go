@@ -678,9 +678,9 @@ func (p *ollamaParser) handleLine(line []byte) {
 	thinking, content := obj.Thinking, obj.Response
 	if obj.Message != nil {
 		thinking, content = obj.Message.Thinking, obj.Message.Content
-		p.seen.bytes += int64(len(obj.Message.ToolCalls))
+		p.seen.text += quartersIn(obj.Message.ToolCalls)
 	}
-	p.seen.bytes += int64(len(thinking) + len(content))
+	p.seen.text += quartersIn(thinking) + quartersIn(content)
 	p.seen.reasoned = p.seen.reasoned || thinking != ""
 	if p.loop != nil && p.loopTrip == nil {
 		if t := p.loop.observe(0, loopReasoning, thinking); t != nil {

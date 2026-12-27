@@ -1518,7 +1518,14 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 		},
 	}
 
+	caller := r.Context()
 	rp.ServeHTTP(callerWriter{w, x}, r.WithContext(x.ctx)) //nolint:contextcheck // detached on purpose: the exchange outlives the caller, see exchange.start
+	if x.missed && caller.Value(http.ServerContextKey) != nil {
+		// The caller may still be reading: it can close only its own side, and an
+		// embedder can end a request or fail a write. A return would end the
+		// answer like a whole one. This ends the connection, as ReverseProxy does.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // ── What a request holds ─────────────────────────────────────────────────────
@@ -2251,12 +2258,12 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 						whole: whole,
 					}
 					if parser.isObject {
-						x.read = int64(len(parser.object))
+						x.read = quartersIn(parser.object)
 						usage.output, usage.partial = x.unreadOutput(endReason)
 					} else {
 						seen := parser.output()
-						usage.output = tokensIn(seen.bytes)
-						usage.partial = seen.bytes == 0 || seen.reasoned || x.estimate.reasons
+						usage.output = seen.text.tokens()
+						usage.partial = seen.text == 0 || seen.reasoned || x.estimate.reasons
 					}
 					x.report(endReason, usage)
 					// A stream the backend failed (a read error before its end,
@@ -2312,7 +2319,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 			data, err := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if err != nil {
-				x.read = int64(len(data))
+				x.read = quartersIn(data)
 				var capErr *responseTooLargeError
 				if errors.As(err, &capErr) {
 					tooLarge(capErr, false)
@@ -2338,7 +2345,7 @@ func (s *Server) modifyResponse(rid, backendID, virtualModel, realModel, path, b
 				endReason = left
 			}
 			usage := answerUsage{counts: counts, model: answered, whole: !x.cut()} // as for a stream
-			x.read = int64(len(data))
+			x.read = quartersIn(data)
 			usage.output, usage.partial = x.unreadOutput(endReason)
 			if !x.report(endReason, usage) {
 				return errProxyFault
