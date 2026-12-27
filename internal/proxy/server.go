@@ -1523,7 +1523,8 @@ func (s *Server) proxyRequest(w http.ResponseWriter, r *http.Request, opts proxy
 	if x.missed && caller.Value(http.ServerContextKey) != nil {
 		// The caller may still be reading: it can close only its own side, and an
 		// embedder can end a request or fail a write. A return would end the
-		// answer like a whole one. This ends the connection, as ReverseProxy does.
+		// answer like a whole one. This breaks it off, as ReverseProxy does: over
+		// HTTP/1 with the connection, over HTTP/2 only the stream.
 		panic(http.ErrAbortHandler)
 	}
 }

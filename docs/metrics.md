@@ -158,7 +158,8 @@ The proxy only counts bytes for this and keeps no text. A letter counts as a qua
 of a token, and so does each byte of a character that is not ASCII. A digit or a
 punctuation mark counts as three quarters, and white space as nothing. Against two
 public tokenizers (`cl100k_base` and `o200k_base`), on ordinary text of 3 to 40 kB, the
-estimate was
+estimate was as in the table. A text that is mostly line breaks or other white space is
+estimated far too low, and `EstimateIsLowerBound` does not say so.
 
 | Text | Estimate |
 |---|---|

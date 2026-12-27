@@ -533,6 +533,20 @@ func TestExchange_FailuresOfTheBackendAreReported(t *testing.T) {
 			}
 		})
 	}
+	// So it is when a stream was asked for and one object comes. (One of Ollama's
+	// looks like the first line of a stream.)
+	for _, i := range []int{0, 2} {
+		object, stream := encodingLanes[i], encodingLanes[i+1]
+		b := newWaitingBackend(object, inside)
+		b.end = reset
+		p := newExchangeProxy(t, stream, b, "")
+		c := p.call(t, t.Context(), stream, nil)
+		close(receive(t, b.waiting, "the backend"))
+		c.wait(t)
+		if ev := p.only(t); ev.EndReason != EndUpstreamError || ev.Streamed || ev.EstimatedCompletionTokens != 16 {
+			t.Errorf("%s: end %q, streamed %v, output estimated at %d", stream.name, ev.EndReason, ev.Streamed, ev.EstimatedCompletionTokens)
+		}
+	}
 }
 
 // Refused answers are reported with their reason and an estimate.
@@ -615,6 +629,20 @@ type failingWriter struct {
 	left int
 }
 
+// failingFlusher fails every flush after the first left ones.
+type failingFlusher struct {
+	http.ResponseWriter
+	left int
+}
+
+func (w *failingFlusher) FlushError() error {
+	w.left--
+	if w.left < 0 {
+		return errors.New("no more")
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 func (w *failingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *failingWriter) Write(p []byte) (int, error) {
@@ -633,6 +661,7 @@ func TestExchange_ACutAnswerDoesNotLookWhole(t *testing.T) {
 		"the caller closed its side":   func(conn *net.TCPConn, _ func()) { _ = conn.CloseWrite() },
 		"an embedder ends the request": func(_ *net.TCPConn, end func()) { end() },
 		"a write fails":                nil,
+		"a flush fails":                nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newWaitingBackend(lane, inside)
@@ -650,8 +679,11 @@ func TestExchange_ACutAnswerDoesNotLookWhole(t *testing.T) {
 				ctx, cancel := context.WithCancel(r.Context())
 				defer cancel()
 				end <- cancel
-				if leave == nil {
+				switch name {
+				case "a write fails":
 					w = &failingWriter{w, len(firstEvent(lane))}
+				case "a flush fails":
+					w = &failingFlusher{w, 1 + len(firstEvent(lane))} // the header, and each byte
 				}
 				p.mux.ServeHTTP(w, r.WithContext(ctx))
 			}))

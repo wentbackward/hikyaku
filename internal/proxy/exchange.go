@@ -252,8 +252,6 @@ func (x *exchange) unreadOutput(end EndReason) (tokens int64, partial bool) {
 	x.mu.Unlock()
 	most := x.estimate.maxOutput
 	switch {
-	case x.estimate.noOutput:
-		return 0, false
 	case noStream:
 		return 0, true
 	case x.cut() || end == EndResponseTooLarge || end == EndUndecodable:
