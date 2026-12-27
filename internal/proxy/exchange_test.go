@@ -700,10 +700,11 @@ func TestExchange_SentWithoutAnAnswerIsReported(t *testing.T) {
 			tr := realBackend(t, func(_ http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				arrived <- struct{}{}
-				if want == EndUpstreamError {
-					panic(http.ErrAbortHandler)
+				if want == EndClientGoneBeforeAnswer {
+					<-r.Context().Done()
 				}
-				<-r.Context().Done()
+				// Returning would send an empty 200, which can still arrive.
+				panic(http.ErrAbortHandler)
 			})
 			p := newExchangeProxy(t, lane, tr, "finish_abandoned_seconds: 0, finish_abandoned_stream_seconds: 0")
 			c := p.call(t, t.Context(), lane, nil)

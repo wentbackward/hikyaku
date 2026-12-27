@@ -153,8 +153,7 @@ func (x *exchange) close() {
 
 // sent reports whether the request had a connection to the backend, so that the
 // backend may have begun to work: how much of it was written is not known. A
-// transport that does not report its connections gets the
-// benefit of no doubt.
+// transport that does not report its connections gets the benefit of no doubt.
 func (x *exchange) sent() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
