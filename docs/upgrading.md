@@ -47,7 +47,8 @@ and a route with a `*` in a `virtual_model` or an `alias`, such as `"qwen*"` wit
 - **A login in a `base_url` is in no answer and no log line**
   ([what the log has](logging.md#what-each-level-may-contain)). `/api/tags` answered
   with the user name, or a token without a password, when the backend was down. An
-  address with an `@` behind its host is now logged as its length only. Escape a `/`,
+  address with an `@` behind its host, or without its `https://`, is now logged as its
+  length only. Escape a `/`,
   `?` or `#` in a password as `%2F`, `%3F` or `%23`.
 - **Every request line in the log has `end=`**, not only those of streams.
 

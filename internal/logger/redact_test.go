@@ -47,6 +47,8 @@ func TestSafeErr_KnownTypes(t *testing.T) {
 		{"url error", &url.Error{Op: "Post", URL: "http://u:pw@h:1/v1?q=" + secret, Err: io.EOF}, "Post http://h:1/v1: EOF"},
 		{"url error unparsable", &url.Error{Op: "Get", URL: "http://h/%zz?q=" + secret, Err: io.EOF},
 			fmt.Sprintf("Get <unparsable url len=%d>: EOF", len("http://h/%zz?q="+secret))},
+		{"url error with a login in its host", &url.Error{Op: "Get", URL: "http://bob:12/pw@h", Err: &net.DNSError{Name: "bob", IsNotFound: true}},
+			fmt.Sprintf("Get <url with an @ behind its host, len=%d>: no such host", len("http://bob:12/pw@h"))},
 		{"path error", &fs.PathError{Op: "open", Path: "/etc/hikyaku/config.yaml", Err: syscall.ENOENT},
 			"open /etc/hikyaku/config.yaml: " + syscall.ENOENT.Error()},
 		{"max bytes", &http.MaxBytesError{Limit: 1024}, "http: request body too large (limit 1024 bytes)"},
@@ -184,6 +186,26 @@ func TestSafeURL(t *testing.T) {
 		if got, want := SafeURL(u), fmt.Sprintf("<url with an @ behind its host, len=%d>", len(address)); got != want {
 			t.Errorf("SafeURL(%s) = %q, want %q", address, got, want)
 		}
+	}
+}
+
+// An address without its https:// has the user, or the token, as its scheme.
+func TestSafeURL_WithoutAScheme(t *testing.T) {
+	for _, address := range []string{"bob:pw@h/v1", "token:@h/v1", "bob:///v1", "bob:/v1"} {
+		want := fmt.Sprintf("<url without a host, len=%d>", len(address))
+		u, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SafeURLString(address); got != want {
+			t.Errorf("SafeURLString(%s) = %q, want %q", address, got, want)
+		}
+		if got := SafeURL(u); !strings.HasPrefix(got, "<url without a host, ") {
+			t.Errorf("SafeURL(%s) = %q", address, got)
+		}
+	}
+	if got := SafeURLString("/v1/models?q=x"); got != "/v1/models" { // a request's own, on a server
+		t.Errorf("a path alone = %q", got)
 	}
 }
 

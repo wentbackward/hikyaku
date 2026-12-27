@@ -58,18 +58,16 @@ func TestStore_LRUEviction(t *testing.T) {
 }
 
 func TestStore_EvictExpired(t *testing.T) {
-	s := NewInMemoryStore(50*time.Millisecond, 1000)
+	s := NewInMemoryStore(time.Hour, 1000).(*inMemoryStore)
 	s.Set("exp", AffinityEntry{BackendID: "b1"})
-	time.Sleep(10 * time.Millisecond)
 	s.Set("live", AffinityEntry{BackendID: "b2"})
-	time.Sleep(45 * time.Millisecond)
-	s.EvictExpired(time.Now())
-	_, ok := s.Get("exp")
-	if ok {
-		t.Error("expired entry should be evicted")
+	now := time.Now()
+	s.entries["exp"].entry.LastSeen = now.Add(-time.Hour - time.Second)
+	s.EvictExpired(now)
+	if n := s.Len(); n != 1 {
+		t.Errorf("%d entries left, want only the live one", n)
 	}
-	_, ok = s.Get("live")
-	if !ok {
+	if _, ok := s.Get("live"); !ok {
 		t.Error("live entry should survive")
 	}
 }

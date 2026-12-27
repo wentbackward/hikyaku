@@ -22,6 +22,9 @@ type backendAt struct{ down bool }
 func (b backendAt) NewTransport(*config.Config) http.RoundTripper { return b }
 
 func (b backendAt) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "http" { // refused before it connects
+		return new(http.Transport).RoundTrip(req)
+	}
 	if b.down {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: req.URL.Hostname(), IsNotFound: true}}
 	}
@@ -42,15 +45,19 @@ func TestNoAnswerOrLogHasTheLoginOfABaseURL(t *testing.T) {
 		{"ollama", http.MethodPost, "/api/chat", chat},
 		{"ollama", http.MethodGet, "/api/tags", ""},
 	}
-	for _, login := range []struct{ name, text string }{
-		{"user and password", "SECRETUSER:SECRETPASS"},
-		{"token", "SECRETTOKEN"},
-		{"token with a slash", "SECRET/SECRETREST"},
-		{"password with a slash", "SECRETUSER:12/SECRETREST"},
-		{"password with a slash, no port", "SECRETUSER:SECRETPASS/SECRETREST"},
-		{"token with a question mark", "SECRET?SECRETREST"},
-		{"token with a hash", "SECRET#SECRETREST"},
-		{"password with a percent sign", "SECRETUSER:SECRET%zz"},
+	for _, login := range []struct{ name, base string }{
+		{"user and password", "http://SECRETUSER:SECRETPASS@h.example/v1"},
+		{"token", "http://SECRETTOKEN@h.example/v1"},
+		{"token with a slash", "http://SECRET/SECRETREST@h.example/v1"},
+		{"password with a slash", "http://SECRETUSER:12/SECRETREST@h.example/v1"},
+		{"password with a slash, no port", "http://SECRETUSER:SECRETPASS/SECRETREST@h.example/v1"},
+		{"token with a question mark", "http://SECRET?SECRETREST@h.example/v1"},
+		{"token with a hash", "http://SECRET#SECRETREST@h.example/v1"},
+		{"password with a percent sign", "http://SECRETUSER:SECRET%zz@h.example/v1"},
+		{"user and password, no scheme", "SECRETUSER:SECRETPASS@h.example/v1"},
+		{"password with a slash, no scheme", "SECRETUSER:12/SECRETREST@h.example/v1"},
+		{"token as a user, no scheme", "SECRETTOKEN:@h.example/v1"},
+		{"token, no scheme", "SECRETTOKEN@h.example/v1"},
 	} {
 		for _, lane := range lanes {
 			for _, down := range []bool{false, true} {
@@ -60,12 +67,11 @@ func TestNoAnswerOrLogHasTheLoginOfABaseURL(t *testing.T) {
 						t.Setenv("LOG_LEVEL", level)
 						logger.Reload()
 						logged := captureLog(t)
-						base := "http://" + login.text + "@h.example/v1"
 						s := newLoginServer(t, fmt.Sprintf(`
 server: {allow_plaintext: true}
 backends: [{id: be, type: %s, base_url: %q}]
 routes: [{virtual_model: m, backend: be}]
-`, lane.backendType, base), WithTransportFactory(backendAt{down: down}))
+`, lane.backendType, login.base), WithTransportFactory(backendAt{down: down}))
 						mux := http.NewServeMux()
 						s.RegisterRoutes(mux)
 						rec := httptest.NewRecorder()
@@ -77,15 +83,20 @@ routes: [{virtual_model: m, backend: be}]
 						if got := logged.String(); strings.Contains(strings.ToUpper(got), "SECRET") {
 							t.Errorf("the log has a part of the login:\n%s", got)
 						}
-						_, err := url.Parse(base)
-						want := map[bool]int{false: http.StatusOK, true: http.StatusBadGateway}[down]
-						if err != nil {
+						_, err := url.Parse(login.base)
+						want, says := http.StatusOK, ""
+						switch {
+						case err != nil:
 							want = http.StatusInternalServerError
+						case !strings.HasPrefix(login.base, "http://"):
+							want, says = http.StatusBadGateway, "unsupported_protocol_scheme"
+						case down:
+							want, says = http.StatusBadGateway, "no such host"
 						}
 						if rec.Code != want {
 							t.Fatalf("status %d, want %d: %s", rec.Code, want, rec.Body)
 						}
-						if want == http.StatusBadGateway && !strings.Contains(rec.Body.String(), "no such host") {
+						if !strings.Contains(rec.Body.String(), says) {
 							t.Errorf("the answer does not say what was wrong: %s", rec.Body)
 						}
 						if line := lane.method + " " + lane.path + " "; err == nil && level != "0" && lane.body != "" && !strings.Contains(logged.String(), line) {
@@ -100,23 +111,26 @@ routes: [{virtual_model: m, backend: be}]
 
 // The checks of a group's backends say that one is down, not where it is.
 func TestNoLogOfAHealthCheckHasTheLoginOfABaseURL(t *testing.T) {
-	for _, login := range []string{"SECRETUSER:SECRETPASS", "SECRETTOKEN", "SECRET/SECRETREST"} {
+	for _, base := range []string{
+		"http://SECRETUSER:SECRETPASS@h.example/v1", "http://SECRETTOKEN@h.example/v1", "http://SECRET/SECRETREST@h.example/v1",
+		"SECRETUSER:SECRETPASS@h.example/v1",
+	} {
 		for _, checks := range []string{
 			"health_check: {unhealthy_after: 1}",
 			"metrics_scrape: {enabled: \"true\"}, health_check: {unhealthy_after: 1}",
 			"monitoring: {alive: {unhealthy_after: 1, probes: [{type: http_get, path: /up}]}}",
 		} {
-			t.Run(login+" "+checks, func(t *testing.T) {
+			t.Run(base+" "+checks, func(t *testing.T) {
 				t.Cleanup(logger.Reload)
 				t.Setenv("LOG_LEVEL", "4")
 				logger.Reload()
 				logged := captureLog(t)
 				newLoginServer(t, fmt.Sprintf(`
 server: {allow_plaintext: true}
-backends: [{id: be, type: openai, base_url: "http://%s@h.example/v1", group: g}]
+backends: [{id: be, type: openai, base_url: %q, group: g}]
 groups: {g: {%s}}
 routes: [{virtual_model: m, backend_group: g}]
-`, login, checks), WithTransportFactory(backendAt{down: true}))
+`, base, checks), WithTransportFactory(backendAt{down: true}))
 				for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logged.String(), " UNHEALTHY "); time.Sleep(5 * time.Millisecond) {
 					if time.Now().After(deadline) {
 						t.Fatalf("the backend was not reported as unhealthy:\n%s", logged)

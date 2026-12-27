@@ -103,6 +103,7 @@ var knownReasons = []string{
 	"unsupported transfer encoding",
 	"bad Content-Length",
 	"invalid byte in chunk length",
+	"unsupported protocol scheme",
 }
 
 // knownPrefixes are package prefixes the standard library puts before its
@@ -251,13 +252,14 @@ func renderKnown(err error) (string, bool) {
 // credential), query string (caller text the proxy forwards) or fragment. One with
 // an @ behind its host is rendered as its length: a login with a "/", "?" or "#"
 // that is not escaped (https://user:pass/word@host) reads as a host and a path,
-// and nothing tells it from them.
+// and nothing tells it from them. So is one with a scheme and no host: without its
+// https://, user:password@host has the user as its scheme.
 func SafeURL(u *url.URL) string {
-	switch {
-	case u == nil:
+	if u == nil {
 		return ""
-	case atBehindHost(u):
-		return fmt.Sprintf("<url with an @ behind its host, len=%d>", len(u.String()))
+	}
+	if why := unsafePlace(u); why != "" {
+		return fmt.Sprintf("<url %s, len=%d>", why, len(u.String()))
 	}
 	return schemeHostPath(u)
 }
@@ -266,11 +268,11 @@ func SafeURL(u *url.URL) string {
 // is rendered as its length.
 func SafeURLString(s string) string {
 	u, err := url.Parse(s)
-	switch {
-	case err != nil:
+	if err != nil {
 		return fmt.Sprintf("<unparsable url len=%d>", len(s))
-	case atBehindHost(u):
-		return fmt.Sprintf("<url with an @ behind its host, len=%d>", len(s))
+	}
+	if why := unsafePlace(u); why != "" {
+		return fmt.Sprintf("<url %s, len=%d>", why, len(s))
 	}
 	return schemeHostPath(u)
 }
@@ -280,13 +282,23 @@ func schemeHostPath(u *url.URL) string {
 	return c.String()
 }
 
-func atBehindHost(u *url.URL) bool { return strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") }
+// unsafePlace says why the scheme, host and path of u can be parts of a login, or
+// "".
+func unsafePlace(u *url.URL) string {
+	switch {
+	case u.Scheme != "" && u.Host == "":
+		return "without a host"
+	case strings.Contains(u.Path+u.RawQuery+u.Fragment, "@"):
+		return "with an @ behind its host"
+	}
+	return ""
+}
 
 // hidesPlace reports whether SafeURLString renders address as its length. Any part
-// of it can then be of a login, the host to connect to included.
+// of it can then be of a login, the scheme and the host to connect to included.
 func hidesPlace(address string) bool {
 	u, err := url.Parse(address)
-	return err != nil || atBehindHost(u)
+	return err != nil || unsafePlace(u) != ""
 }
 
 // SafeRequestURL is SafeURL for the URL u of a request to the backend at baseURL,
